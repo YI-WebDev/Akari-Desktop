@@ -1,0 +1,3 @@
+[submodule "vendor/akari"]
+	path = vendor/akari
+	url = https://github.com/YI-WebDev/Akari.git

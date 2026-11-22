@@ -1,0 +1,20 @@
+{
+  "name": "akari-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Akari（灯）のデスクトップ版（Windows 11、Tauri 2）。UI は vendor/akari の extension/src をそのまま読み込む。",
+  "type": "module",
+  "scripts": {
+    "build:frontend": "node scripts/build-frontend.mjs",
+    "update-akari": "node scripts/update-akari.mjs",
+    "tauri": "tauri",
+    "test": "node --test --test-concurrency=1 \"tests/unit/**/*.test.mjs\"",
+    "e2e": "node --test --test-concurrency=1 \"tests/e2e/**/*.test.mjs\""
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/cli": "2.12.6",
+    "playwright": "1.64.1"
+  }
+}

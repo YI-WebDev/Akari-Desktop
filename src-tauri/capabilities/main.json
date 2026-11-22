@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The main window runs Akari's popup and the vault service. Only the app's own storage/session/alarm commands and reading the app version.",
+  "windows": ["main"],
+  "permissions": [
+    "core:app:allow-version",
+    "allow-storage-get",
+    "allow-storage-get-keys",
+    "allow-storage-set",
+    "allow-storage-remove",
+    "allow-keep-get",
+    "allow-keep-set",
+    "allow-keep-remove",
+    "allow-session-get",
+    "allow-session-set",
+    "allow-session-remove",
+    "allow-alarm-create",
+    "allow-alarm-clear",
+    "allow-clipboard-schedule-clear",
+    "allow-events-subscribe",
+    "allow-open-external"
+  ]
+}

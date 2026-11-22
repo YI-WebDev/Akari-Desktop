@@ -1,0 +1,10 @@
+[package]
+name = "akari-store"
+version = "0.1.0"
+description = "Storage for Akari Desktop: key allowlist, size limits, revisions. Handles ciphertext and plain settings only; never decrypts."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json = "1"
