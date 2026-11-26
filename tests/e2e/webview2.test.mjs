@@ -7,6 +7,14 @@
 // Akari's language is pinned to Japanese by a pre-seeded settings.json, so the
 // Japanese button labels below work on an English Windows too (finding C-3).
 // The test needs no other Akari Desktop running (single instance).
+//
+// Quiet by default (run through scripts/e2e.mjs): the debug build reads
+// AKARI_DESKTOP_E2E_QUIET and opens its window off-screen, unfocused and
+// without a taskbar button; window actions never activate it. The F5 test
+// (needs a real foreground window) and the save-dialog test (the modal dialog
+// always takes the foreground) only run with AKARI_E2E_VISIBLE=1
+// (`npm run e2e:visible`). The tests use the real clipboard and put the
+// clipboard text back at the end.
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,7 +41,13 @@ let browser;
 let page;
 const problems = [];
 
+const VISIBLE = process.env.AKARI_E2E_VISIBLE === '1';
+let savedClipboard = null;
+
 const ps = (cmd) => execFileSync('powershell', ['-NoProfile', '-Command', cmd], { encoding: 'utf8' }).trim();
+/** Minimize, restore, resize, close or (visible mode) bring the app window forward. */
+const appWindow = (action, ...args) => execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+  join(root, 'tests', 'e2e', 'app-window.ps1'), '-ProcessId', String(app.pid), '-Action', action, ...args], { encoding: 'utf8' }).trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const send = (msg) => page.evaluate((m) => chrome.runtime.sendMessage(m), msg);
 /** The vault is still unlocked (an earlier step must not have locked it). */
@@ -63,12 +77,20 @@ async function connect() {
   throw last;
 }
 
-const env = (dir) => ({
-  ...process.env,
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
-  WEBVIEW2_USER_DATA_FOLDER: userData,
-  AKARI_DESKTOP_DATA_DIR: dir,
-});
+const env = (dir) => {
+  const e = {
+    ...process.env,
+    // Off-screen windows count as occluded; keep the page running as if visible.
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`
+      + (VISIBLE ? '' : ' --disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding'),
+    WEBVIEW2_USER_DATA_FOLDER: userData,
+    AKARI_DESKTOP_DATA_DIR: dir,
+  };
+  // Not passed at all in visible mode (also drop one inherited from the shell).
+  delete e.AKARI_DESKTOP_E2E_QUIET;
+  if (!VISIBLE) e.AKARI_DESKTOP_E2E_QUIET = '1';
+  return e;
+};
 
 async function launch(dir, pathPart = '/src/popup/popup.html') {
   app = spawn(exe, [], { env: env(dir), stdio: 'ignore' });
@@ -109,7 +131,7 @@ function waitForExit(child, ms) {
 /** Closes the window like a user does (WM_CLOSE), so the app exits normally. */
 async function closeGracefully() {
   try { await browser?.close(); } catch { }
-  ps(`(Get-Process -Id ${app.pid}).CloseMainWindow() | Out-Null`);
+  assert.equal(appWindow('close'), 'ok', 'found the window to close');
   const code = await waitForExit(app, 15000);
   assert.notEqual(code, null, 'the app exited after its window was closed');
 }
@@ -124,6 +146,8 @@ before(async () => {
   if (process.platform !== 'win32') throw new Error('WebView2 E2E runs on Windows only');
   execFileSync(process.execPath, [join(root, 'scripts', 'build-frontend.mjs'), '--allow-dirty'], { stdio: 'inherit' });
   execFileSync('cargo', ['build', '-p', 'akari-desktop'], { cwd: root, stdio: 'inherit' });
+  // Text only: an image or files on the clipboard cannot be put back.
+  try { savedClipboard = ps('Get-Clipboard -Raw'); } catch { savedClipboard = null; }
   seedSettings(dataDir);
   await launch(dataDir);
 });
@@ -131,6 +155,12 @@ before(async () => {
 after(async () => {
   try { await browser?.close(); } catch { }
   kill();
+  if (savedClipboard) {
+    try {
+      execFileSync('powershell', ['-NoProfile', '-Command', 'Set-Clipboard -Value $env:AKARI_E2E_CLIPBOARD'],
+        { env: { ...process.env, AKARI_E2E_CLIPBOARD: savedClipboard }, stdio: 'ignore' });
+    } catch { }
+  }
   rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 });
 
@@ -262,15 +292,14 @@ test('at 680x480, desktop.css changes nothing: every element keeps its box (main
   await page.waitForSelector('#app[data-phase="main"]', { timeout: 30000 });
 });
 
-test('browser shortcuts are off: a real F5 does not reload the page', async (t) => {
+test('browser shortcuts are off: a real F5 does not reload the page', { skip: VISIBLE ? false : 'quiet mode: needs the window in front (npm run e2e:visible)' }, async (t) => {
   await page.evaluate(() => { window.__notReloaded = true; });
-  const result = ps(`Add-Type -AssemblyName System.Windows.Forms; Add-Type -Name W -Namespace U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();';
-    $h = (Get-Process -Id ${app.pid}).MainWindowHandle; [U.W]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400;
-    if ([U.W]::GetForegroundWindow() -ne $h) { 'not-foreground' } else { [System.Windows.Forms.SendKeys]::SendWait('{F5}'); Start-Sleep -Milliseconds 1500; 'sent' }`);
-  if (result !== 'sent') {
+  if (appWindow('front') !== 'ok') {
     t.skip('could not bring the Akari window to the front (Windows foreground lock)');
     return;
   }
+  ps("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{F5}')");
+  await sleep(1500);
   assert.equal(await page.evaluate(() => window.__notReloaded === true), true, 'F5 reloaded the page');
 });
 
@@ -293,23 +322,28 @@ test('the clipboard is cleared even when the Akari window is not focused', async
   assert.equal(ps('Get-Clipboard'), 'akari-e2e-clipboard-marker');
   // Show the page's real focus state (Playwright emulates focus by default),
   // then minimize the window so the document is not focused.
+  // Quiet mode minimizes without activating anything; WebView2 then keeps its
+  // internal focus, so only the visible mode can check that focus was lost.
+  // The clear itself runs in Rust and does not depend on focus either way.
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
-  ps(`Add-Type -Name W -Namespace U -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);'; [U.W]::ShowWindow((Get-Process -Id ${app.pid}).MainWindowHandle, 6) | Out-Null`);
+  assert.equal(appWindow(VISIBLE ? 'minimize-deactivate' : 'minimize'), 'ok');
   try {
-    // Minimizing takes effect asynchronously; wait for the page to see it.
-    let focused = true;
-    for (let i = 0; i < 30 && focused; i++) {
-      await sleep(100);
-      focused = await page.evaluate(() => document.hasFocus());
+    if (VISIBLE) {
+      // Minimizing takes effect asynchronously; wait for the page to see it.
+      let focused = true;
+      for (let i = 0; i < 30 && focused; i++) {
+        await sleep(100);
+        focused = await page.evaluate(() => document.hasFocus());
+      }
+      assert.equal(focused, false, 'the document has lost focus');
     }
-    assert.equal(focused, false, 'the document has lost focus');
     const res = await send({ type: 'clipboard/scheduleClear', seconds: 1 });
     assert.equal(res.ok, true, JSON.stringify(res));
     await sleep(2500);
     assert.equal(ps('Get-Clipboard'), '', 'Rust cleared the clipboard');
   } finally {
-    ps(`Add-Type -Name W -Namespace U -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);'; [U.W]::ShowWindow((Get-Process -Id ${app.pid}).MainWindowHandle, 9) | Out-Null`);
+    appWindow(VISIBLE ? 'restore-activate' : 'restore');
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
   }
   await assertUnlocked('after minimizing and restoring the window');
@@ -323,7 +357,8 @@ test('the clipboard is not cleared once something else replaced Akari\'s value',
   await assertUnlocked('after a clipboard alarm');
 });
 
-test('save_file shows the native dialog and writes where the user chose', async () => {
+// The modal save dialog always opens on screen and takes the foreground, so the quiet mode leaves it out.
+test('save_file shows the native dialog and writes where the user chose', { skip: VISIBLE ? false : 'quiet mode: the save dialog takes the foreground (npm run e2e:visible)' }, async () => {
   // Asynchronous on purpose: a synchronous child process would block Node's
   // event loop, and the page.evaluate that opens the dialog would not be sent.
   const dialog = async (...args) => (await promisify(execFile)('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
@@ -379,7 +414,7 @@ test('"never lock" and the window size survive a restart (keep.bin, window state
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.ok(existsSync(join(dataDir, 'keep.bin')), 'keep.bin written');
   assert.ok(!readFileSync(join(dataDir, 'keep.bin')).includes(Buffer.from('dek')), 'DPAPI blob, not JSON');
-  ps(`Add-Type -Name W -Namespace U -MemberDefinition '[DllImport("user32.dll")] public static extern bool MoveWindow(System.IntPtr h, int x, int y, int w, int ht, bool r);'; [U.W]::MoveWindow((Get-Process -Id ${app.pid}).MainWindowHandle, 40, 40, 1100, 760, $true) | Out-Null`);
+  assert.equal(appWindow('resize', '-Width', '1100', '-Height', '760'), 'ok');
   await sleep(500);
   const before = await page.evaluate(() => [innerWidth, innerHeight]);
   assert.notDeepEqual(before, [960, 640]);

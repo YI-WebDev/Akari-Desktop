@@ -55,7 +55,8 @@ Git Bash から `cargo` を動かすと、Git 付属の `link` が MSVC のリ�
 |---|---|
 | `npm test` | JS のテスト。ビルドの差し込み、desktop.css の禁止事項、shim。shim のテストは、偽の Tauri の上で本物の vault-service を動かします |
 | `cargo test --workspace` | Rust のテスト。保存のキーの許可リストと上限、session、自動ロックのタイマー、URL の検査 |
-| `npm run e2e` | WebView2 の E2E。デバッグ版を起動し、Playwright の `connectOverCDP` で Akari の画面を操作します。保存先は一時フォルダ（デバッグ版だけが読む `AKARI_DESKTOP_DATA_DIR`）です。クリップボードを書き換え、保存ダイアログを操作します。ほかの Akari Desktop を閉じてから動かしてください（単一インスタンス） |
+| `npm run e2e` | WebView2 の E2E。デバッグ版を起動し、Playwright の `connectOverCDP` で Akari の画面を操作します。保存先は一時フォルダ（デバッグ版だけが読む `AKARI_DESKTOP_DATA_DIR`）です。既定は目立たないモードで、窓を画面の外に出し、前に出さず、タスクバーにも出しません（デバッグ版だけが読む `AKARI_DESKTOP_E2E_QUIET`）。窓を前に出す必要がある F5 のテストと、必ず前に出る保存ダイアログのテストは、このモードでは飛ばします。クリップボードを書き換えますが、終わったら元の文字を戻します（文字以外は戻せません）。ほかの Akari Desktop を閉じてから動かしてください（単一インスタンス） |
+| `npm run e2e:visible` | 同じ E2E を、窓を画面に出して前に出す形で動かします。F5 と保存ダイアログのテストも含めて、すべてのテストを流します |
 
 ## Akari の更新を取り込む
 

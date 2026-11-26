@@ -10,7 +10,8 @@
     "update-akari": "node scripts/update-akari.mjs",
     "tauri": "tauri",
     "test": "node --test --test-concurrency=1 \"tests/unit/**/*.test.mjs\"",
-    "e2e": "node --test --test-concurrency=1 \"tests/e2e/**/*.test.mjs\""
+    "e2e": "node scripts/e2e.mjs",
+    "e2e:visible": "node scripts/e2e.mjs --visible"
   },
   "devDependencies": {
     "@tauri-apps/api": "2.12.5",

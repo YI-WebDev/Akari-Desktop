@@ -77,6 +77,38 @@ fn test_data_dir() -> Option<PathBuf> {
     }
 }
 
+/// Debug builds only: the E2E tests run without disturbing the person at the
+/// PC. The window opens off-screen, is not focused, has no taskbar button, and
+/// a second launch does not take the focus. Release builds ignore the variable.
+fn e2e_quiet() -> bool {
+    // Only "1": an empty value still counts as set when a parent passes it on.
+    cfg!(debug_assertions) && std::env::var_os("AKARI_DESKTOP_E2E_QUIET").is_some_and(|v| v == "1")
+}
+
+/// Far outside any monitor, but not (-32000, -32000), which Windows uses for
+/// minimized windows.
+const E2E_QUIET_POSITION: (f64, f64) = (-20000.0, -20000.0);
+
+/// E2E quiet mode: move the hidden window off-screen, then show it with
+/// SW_SHOWNOACTIVATE so it never comes to the front.
+#[cfg(windows)]
+fn show_quietly(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+    window.set_position(tauri::PhysicalPosition::new(E2E_QUIET_POSITION.0 as i32, E2E_QUIET_POSITION.1 as i32))?;
+    let hwnd = window.hwnd()?;
+    // SAFETY: the window's own handle, on the thread that owns it (setup runs on the main thread).
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn show_quietly(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    window.set_position(tauri::PhysicalPosition::new(E2E_QUIET_POSITION.0 as i32, E2E_QUIET_POSITION.1 as i32))?;
+    window.show()
+}
+
 fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
     match test_data_dir() {
         Some(dir) => Ok(dir),
@@ -93,7 +125,9 @@ fn show_main(app: &AppHandle, args: &[String]) {
     if let Some(main) = app.get_webview_window(MAIN_LABEL) {
         let _ = main.unminimize();
         let _ = main.show();
-        let _ = main.set_focus();
+        if !e2e_quiet() {
+            let _ = main.set_focus();
+        }
     }
 }
 
@@ -152,7 +186,13 @@ fn main() {
                 .cloned()
                 .expect("tauri.conf.json has no main window");
             let opener = app.handle().clone();
-            let main = WebviewWindowBuilder::from_config(app.handle(), &config)?
+            let mut builder = WebviewWindowBuilder::from_config(app.handle(), &config)?;
+            if e2e_quiet() {
+                // Created hidden; moved off-screen and shown without activation below
+                // (a position given here is not honoured for the first show).
+                builder = builder.visible(false).focused(false).skip_taskbar(true);
+            }
+            let main = builder
                 // Do not let Chromium remember what is typed into Akari's fields.
                 .general_autofill_enabled(false)
                 .zoom_hotkeys_enabled(false)
@@ -169,6 +209,9 @@ fn main() {
                 .on_download(|_webview, _event| false)
                 .build()?;
             harden_webview2(&main)?;
+            if e2e_quiet() {
+                show_quietly(&main)?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
