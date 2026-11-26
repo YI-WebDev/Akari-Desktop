@@ -432,6 +432,59 @@ test('"never lock" and the window size survive a restart (keep.bin, window state
   assert.ok(!existsSync(join(dataDir, 'keep.bin')), 'keep.bin removed on lock');
 });
 
+test('desktop wording (Akari U2) and the Desktop page in the settings sheet (U1 settingsPage)', async () => {
+  await page.waitForSelector('#gate.on[data-mode="lock"]', { timeout: 30000 });
+  assert.match(await page.locator('#gateVersion').textContent(), /暗号化して、この PC の中だけに保存します$/);
+  await page.fill('#lockInput', MASTER);
+  await page.press('#lockInput', 'Enter');
+  await page.waitForSelector('#app[data-phase="main"] .row', { timeout: 30000 });
+
+  await page.click('#menuBtn');
+  await page.click('#openSettings');
+  await page.waitForSelector('#setSheet.open');
+  assert.match(await page.locator('#setVersion').textContent(), /この PC の中だけに保存します$/);
+  assert.equal(await page.locator('#setSheet .chips[data-setting="autoLockMinutes"] [data-value="0"]').textContent(), 'アプリを終了したとき');
+  assert.ok(await page.locator('#setFillHead').isHidden(), 'the default email setting is hidden');
+  const row = page.locator('#hostOpen');
+  assert.equal(await row.locator('.sc-name').textContent(), 'デスクトップ');
+  await row.click();
+  await page.waitForSelector('#hostPage .set-group', { timeout: 15000 });
+  assert.equal(await page.locator('#setTitle').textContent(), 'デスクトップ');
+  assert.equal(await page.locator('#hostPage .set-group').count(), 3);
+  assert.equal(await page.locator('#hostPage .kbd').textContent(), '未設定');
+  const fill = page.locator('#hostPage .chips').first();
+  assert.equal(await fill.locator('[aria-checked="true"]').textContent(), 'オン');
+  await fill.locator('button', { hasText: 'オフ' }).click();
+  await page.waitForFunction(() => document.querySelector('#hostPage .chips [aria-checked="true"]')?.textContent === 'オフ');
+  assert.equal(JSON.parse(readFileSync(join(dataDir, 'desktop.json'), 'utf8')).value.appFill, false, 'saved to desktop.json');
+  await fill.locator('button', { hasText: 'オン' }).click();
+  await page.waitForFunction(() => document.querySelector('#hostPage .chips [aria-checked="true"]')?.textContent === 'オン');
+  assert.equal(JSON.parse(readFileSync(join(dataDir, 'desktop.json'), 'utf8')).value.appFill, true);
+  // Arrow keys switch On/Off; Alt+Left on a toggle only goes back and changes nothing.
+  const desktopJson = () => JSON.parse(readFileSync(join(dataDir, 'desktop.json'), 'utf8')).value;
+  const lockRow = page.locator('#hostPage .chips').nth(1);
+  await lockRow.locator('[aria-checked="true"]').focus();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(() => document.querySelectorAll('#hostPage .chips')[1].querySelector('[aria-checked="true"]')?.textContent === 'オフ');
+  assert.equal(desktopJson().lockOnSessionLock, false, 'ArrowRight saved Off');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => document.querySelectorAll('#hostPage .chips')[1].querySelector('[aria-checked="true"]')?.textContent === 'オン');
+  assert.equal(desktopJson().lockOnSessionLock, true, 'ArrowLeft saved On');
+  const before = JSON.stringify(desktopJson());
+  await page.keyboard.press('Alt+ArrowLeft');
+  await page.waitForSelector('#setMain:not([hidden])', { state: 'attached' });
+  await sleep(500);
+  assert.equal(JSON.stringify(desktopJson()), before, 'Alt+Left did not change a setting');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'hostOpen', 'back returns to the row');
+  await row.click();
+  await page.waitForSelector('#hostPage .set-group', { timeout: 15000 });
+  await page.click('#setBack');
+  await page.waitForSelector('#setMain:not([hidden])', { state: 'attached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'hostOpen', 'the back button returns to the row');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#setSheet:not(.open)', { state: 'attached' });
+});
+
 test('no CSP violations, console errors, exceptions or IPC fallbacks', () => {
   assert.deepEqual(problems, []);
 });

@@ -420,6 +420,18 @@ test('the desktop platform object: copy and saveFile go to Rust', async () => {
   assert.equal(p.kind, 'desktop');
   assert.ok(Object.isFrozen(p) && Object.isFrozen(p.can));
   assert.deepEqual({ ...p.can }, { autofill: false, passkeyPage: false, appFill: false, captureQr: false, startFromBackup: true });
+  assert.deepEqual([p.settingsPage.name, p.settingsPage.desc], ['デスクトップ', 'ほかのアプリへの入力・ロック・ショートカット']);
+  assert.equal(typeof p.settingsPage.open, 'function');
+  assert.equal(p.lockNote(), null);
+  const setNote = globalThis.__akariDesktopShim.setLockNote;
+  setNote('「Slack」に入力するには、\nロックを解除してください\u0007');
+  assert.equal(p.lockNote(), '「Slack」に入力するには、 ロックを解除してください');
+  setNote('x'.repeat(500));
+  assert.equal(p.lockNote().length, 200);
+  for (const v of ['   ', null, 42]) {
+    setNote(v);
+    assert.equal(p.lockNote(), null, String(v));
+  }
 
   backend.copies.length = 0;
   await p.copy('secret value', { secret: true });
@@ -501,12 +513,14 @@ test('first-run restore: the backup is stored unchanged and opens with the same 
   await assert.rejects(restore({ text: '{"format":"other"}', password: PASSWORD }, deps), (e) => e.code === 'NOT_BACKUP');
   await assert.rejects(restore({ text: 'not json', password: PASSWORD }, deps), (e) => e.code === 'NOT_BACKUP');
   const obj = JSON.parse(json);
-  await assert.rejects(restore({ text: JSON.stringify({ ...obj, version: 99 }), password: PASSWORD }, deps), (e) => e.code === 'NOT_BACKUP');
+  await assert.rejects(restore({ text: JSON.stringify({ ...obj, version: 99 }), password: PASSWORD }, deps), (e) => e.code === 'NEWER');
+  await assert.rejects(restore({ text: JSON.stringify({ ...obj, version: 0 }), password: PASSWORD }, deps), (e) => e.code === 'NOT_BACKUP');
+  await assert.rejects(restore({ text: JSON.stringify({ ...obj, vault: 'x' }), password: PASSWORD }, deps), (e) => e.code === 'NOT_BACKUP');
   assert.equal(backend.store.size, 0);
 
   const steps = [];
   const res = await restore({ text: json, password: PASSWORD }, { ...deps, onStep: (s) => steps.push(s) });
-  assert.deepEqual(res, { skipped: 0, unlocked: true });
+  assert.deepEqual(res, { skipped: 0, unlocked: true, settingsApplied: true, lockReset: false });
   assert.deepEqual(steps, ['check', 'save', 'unlock']);
   assert.deepEqual(backend.store.get('akari.vault').value, recordBefore, 'record stored unchanged (not re-encrypted)');
   const after = (await send(MSG.VAULT_GET_ALL)).data;
@@ -522,6 +536,55 @@ test('first-run restore: the backup is stored unchanged and opens with the same 
 
   // Back to the vault the other tests use.
   backend.store = snapshot;
+  assert.equal((await send(MSG.VAULT_UNLOCK, { masterPassword: PASSWORD })).ok, true);
+});
+
+test('restore carries over the trash attachments, settings and app links of a new backup; never-lock becomes 15 minutes', async () => {
+  const { restore } = await import(pathToFileURL(join(dist, 'desktop', 'views', 'restore-core.js')).href);
+  const ipc = await import(pathToFileURL(join(dist, 'desktop', 'shim', 'ipc.js')).href);
+  const deps = { adopt: ipc.migrateAdopt, send: (m) => chrome.runtime.sendMessage(m) };
+  assert.equal((await send(MSG.VAULT_UNLOCK, { masterPassword: PASSWORD })).ok, true);
+  const snapshot = new Map(backend.store);
+  const keepBefore = backend.keep;
+
+  const { item } = (await send(MSG.VAULT_SAVE_ITEM, { item: login({ title: 'Linked' }) })).data;
+  assert.equal((await send(MSG.VAULT_LINK_APP, { itemId: item.id, app: { exe: 'Slack.exe', signer: 'Slack Technologies, LLC' } })).ok, true);
+  const { item: gone } = (await send(MSG.VAULT_SAVE_ITEM, { item: login({ title: 'Trashed' }) })).data;
+  const att = (await send(MSG.VAULT_ADD_ATTACHMENT, { itemId: gone.id, name: 't.txt', mime: 'text/plain', data: Buffer.from('in the trash').toString('base64') })).data.item.attachments[0];
+  assert.equal((await send(MSG.VAULT_DELETE_ITEM, { id: gone.id })).ok, true);
+  assert.equal((await send(MSG.SETTINGS_SET, { patch: { autoLockMinutes: -1, theme: 'light', clipboardClearSeconds: 10 }, masterPassword: PASSWORD })).ok, true);
+  const { json } = (await send(MSG.VAULT_EXPORT)).data;
+  const backup = JSON.parse(json);
+  assert.equal(backup.version, 2, 'a linked login makes it version 2');
+  assert.ok(backup.attachments[att.id], 'the trashed attachment box is in the backup');
+  assert.equal(backup.settings.autoLockMinutes, -1);
+
+  assert.equal((await send(MSG.VAULT_LOCK)).ok, true);
+  backend.store.clear();
+  backend.keep = null;
+  const res = await restore({ text: json, password: PASSWORD }, deps);
+  assert.deepEqual(res, { skipped: 0, unlocked: true, settingsApplied: true, lockReset: true });
+  const settings = (await send(MSG.SETTINGS_GET)).data;
+  assert.deepEqual({ ...settings }, { ...backup.settings, autoLockMinutes: 15 });
+  assert.equal(backend.keep, null, 'no key on disk');
+  const after = (await send(MSG.VAULT_GET_ALL)).data;
+  assert.deepEqual(after.items.find((i) => i.id === item.id).apps, [{ exe: 'slack.exe', signer: 'Slack Technologies, LLC', title: null }]);
+  assert.ok(backend.store.has(`akari.att.${att.id}`), 'the trashed attachment box is stored');
+  const restored = (await send(MSG.VAULT_RESTORE_ITEMS, { ids: [gone.id] }));
+  assert.equal(restored.ok, true);
+  assert.equal((await send(MSG.VAULT_GET_ATTACHMENT, { itemId: gone.id, attachmentId: att.id })).data.data, Buffer.from('in the trash').toString('base64'));
+
+  // An old backup without settings: the defaults stay, nothing to report.
+  const old = { ...backup, version: 1 };
+  delete old.settings;
+  assert.equal((await send(MSG.VAULT_LOCK)).ok, true);
+  backend.store.clear();
+  backend.keep = null;
+  const plain = await restore({ text: JSON.stringify(old), password: PASSWORD }, deps);
+  assert.deepEqual(plain, { skipped: 0, unlocked: true, settingsApplied: null, lockReset: false });
+
+  backend.store = snapshot;
+  backend.keep = keepBefore;
   assert.equal((await send(MSG.VAULT_UNLOCK, { masterPassword: PASSWORD })).ok, true);
 });
 

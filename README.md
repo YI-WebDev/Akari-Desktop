@@ -3,12 +3,16 @@
 ブラウザ拡張のパスワードマネージャー [Akari（灯）](https://github.com/YI-WebDev/Akari) の、Windows 11 用デスクトップアプリです（Tauri 2＋WebView2）。
 
 - UI は拡張と同じものです。Akari の `extension/src/` を submodule（`vendor/akari`）から変えずに読み込み、`chrome.*` を shim（`desktop/shim/`）で置き換えます。
-- いまはフェーズ 2（保存と移行）です。
+- いまはフェーズ 3（Akari 側の変更の取り込み）です。
   - 保管庫は `%APPDATA%\Akari\` にファイルで保存します（`vault.json`、`settings.json`、`backup.json`、`att\<uuid>.json`）。どれも暗号文か平文の設定だけで、書き込みは一時ファイルから置き換えます。
   - 自動ロック「しない」の鍵は `keep.bin` に、Windows の DPAPI（今のユーザー）で包んで置きます。
   - 初回の画面の「Akari のバックアップから始める」で、拡張のバックアップをそのまま取り込めます。
   - 書き出しは Windows の保存ダイアログで保存します。秘密のコピーは、クリップボードの履歴とクラウドに残らない形式を付けます。
-  - 上の 2 つ（と初回の入口）は、Akari 側の platform 層（`shared/platform.js`）が要ります。Akari にまだ入っていないので、今は `vendor/akari` に手元の変更を当てて動かしています（下の「既知の制限」）。
+  - 上の 2 つ（と初回の入口）は、Akari 側の platform 層（`shared/platform.js`）を使います。
+  - 設定の「デスクトップ」のページで、ほかのアプリへの入力とロックの設定を変えられます（効くのはフェーズ 4 から。ショートカットは表示だけ）。
+  - 画面の「ブラウザ」の文言は、Akari 側で「PC」「アプリ」に切り替わります。
+  - 初回の移行では、ゴミ箱の添付と設定も引き継ぎます。自動ロック「しない」だけは引き継がず、15 分にして画面で知らせます。
+  - Akari 側の変更（U1〜U5）はまだ Akari に入っていません（下の「既知の制限」）。
 
 ## 開発を始める（Windows 11、PowerShell）
 
@@ -81,10 +85,10 @@ submodule を進めて、変わったファイルと見直す場所を出しま�
 
 `docs/` の設計文書（ARCHITECTURE、UI-SHARING、upstream-changes、APP-FILL）は、手元だけに置いています（`.gitignore`）。
 
-## 既知の制限（フェーズ 2）
+## 既知の制限（フェーズ 3）
 
-- platform 層（Akari の upstream 変更 U1）は、Akari の別の作業ツリーで作ってあり、まだ Akari に入っていません。`vendor/akari` には、その変更をコミットせずに当てています。この状態では厳しいビルド（`node scripts/build-frontend.mjs`）は止まり、`--allow-dirty` のビルドだけが通ります。Akari に入ったら submodule をその commit に進めます。
-- 新しく足したデスクトップの文言（初回の移行の画面）は、Akari の i18n に入るまで画面の中に日本語と英語を持っています。
+- `vendor/akari` は、Akari の手元のブランチ `integration/phase-3`（U1〜U5 の PR のブランチをまとめたもの。GitHub には無い）に固定しています。この固定のままでは、ほかの PC で submodule を取ってこられません。Akari の PR がマージされたら、main のマージの commit に固定し直します。
+- デスクトップだけの画面の文言（初回の移行、設定の「デスクトップ」のページ、設定の行の名前）は、画面の中に日本語と英語を持っています。
 
 ## 配布について
 

@@ -256,6 +256,24 @@
     s = Array.from(s).slice(0, MAX_FILE_NAME_CHARS).join('').replace(/[. ]+$/, '');
     return s.replace(/[. ]/g, '') ? s : 'download';
   }
+  // Settings page row (Akari reads name and desc when it shows them, after the
+  // UI language is set on <html lang>). The page itself is settings-page.js.
+  const SETTINGS_ROW = {
+    ja: { name: 'デスクトップ', desc: 'ほかのアプリへの入力・ロック・ショートカット' },
+    en: { name: 'Desktop', desc: 'Filling other apps, locking, shortcut' },
+  };
+  const rowText = () => SETTINGS_ROW[document.documentElement?.lang === 'en' ? 'en' : 'ja'];
+
+  // Why the lock screen is shown (phase 4: filling another app). Plain text,
+  // capped; Akari shows it with textContent in place of the auto-lock hint.
+  const LOCK_NOTE_MAX = 200;
+  let lockNote = null;
+  function setLockNote(text) {
+    if (typeof text !== 'string') { lockNote = null; return; }
+    const clean = Array.from(text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim()).slice(0, LOCK_NOTE_MAX).join('');
+    lockNote = clean || null;
+  }
+
   globalThis.__akariPlatform = Object.freeze({
     kind: 'desktop',
     can: Object.freeze({
@@ -282,11 +300,22 @@
     async startFromBackup() {
       location.assign(new URL('../../desktop/views/restore.html', location.href).href);
     },
+    /** A page inside Akari's settings sheet (docs/UI-SHARING.md §9.2). */
+    settingsPage: Object.freeze({
+      get name() { return rowText().name; },
+      get desc() { return rowText().desc; },
+      async open(container) {
+        const page = await import(moduleUrl('../views/settings-page.js'));
+        await page.renderSettingsPage(container);
+      },
+    }),
+    lockNote: () => lockNote,
   });
 
   // Hooks for services.js only (not part of chrome.*).
   globalThis.__akariDesktopShim = Object.freeze({
     fireAlarm: (name) => onAlarm.fire({ name: String(name), scheduledTime: Date.now() }),
+    setLockNote,
     sendMessage,
   });
 })();

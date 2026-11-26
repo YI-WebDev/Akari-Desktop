@@ -15,7 +15,7 @@ import { migrateAdopt } from '../shim/ipc.js';
 import { MAX_BACKUP_CHARS, restore } from './restore-core.js';
 
 const POPUP = '../../src/popup/popup.html';
-const SKIPPED_NOTICE_MS = 2500;
+const NOTICE_MS = 4000;
 
 // Desktop-only wording (docs/UI-SHARING.md §6.4). Moves to Akari's locales with U2.
 const TEXT = {
@@ -40,6 +40,8 @@ const TEXT = {
     SAVE_FAILED: '保存できませんでした（{why}）。',
     status: '保管庫の状態を確かめられませんでした。',
     skipped: '読めない添付が {n} 個あったので、保存しませんでした。',
+    lockReset: '自動ロック「しない」は引き継がず、15 分にしました。設定で変えられます。',
+    settingsFail: '設定は引き継げませんでした。',
     readFail: 'ファイルを読めませんでした。',
     caps: 'Caps Lock がオンです',
   },
@@ -64,6 +66,8 @@ const TEXT = {
     SAVE_FAILED: 'Could not save ({why}).',
     status: 'Could not check the vault.',
     skipped: '{n} attachments could not be read and were not saved.',
+    lockReset: 'Auto-lock "Never" was not carried over; it is now 15 minutes. You can change it in Settings.',
+    settingsFail: 'The settings could not be carried over.',
     readFail: 'Could not read the file.',
     caps: 'Caps Lock is on',
   },
@@ -181,16 +185,20 @@ async function onSubmit(e) {
     const content = await readFile(file);
     if (content === null) throw Object.assign(new Error(), { code: 'TOO_LARGE' });
     if (content === undefined) throw Object.assign(new Error(), { code: 'READ' });
-    const { skipped } = await restore({ text: content, password }, {
+    const { skipped, settingsApplied, lockReset } = await restore({ text: content, password }, {
       adopt: migrateAdopt,
       send: (m) => chrome.runtime.sendMessage(m),
       onStep,
     });
     password = '';
     if (current) current.set('ok', say(current.key));
-    if (skipped > 0) {
-      setStatus(say('skipped', { n: skipped }), true);
-      setTimeout(toPopup, SKIPPED_NOTICE_MS);
+    const notes = [];
+    if (skipped > 0) notes.push(say('skipped', { n: skipped }));
+    if (settingsApplied === false) notes.push(say('settingsFail'));
+    if (lockReset) notes.push(say('lockReset'));
+    if (notes.length) {
+      setStatus(notes.join(' '), skipped > 0 || settingsApplied === false);
+      setTimeout(toPopup, NOTICE_MS);
     } else {
       toPopup();
     }
