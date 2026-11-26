@@ -10,9 +10,9 @@ function toError(e) {
   return err;
 }
 
-async function call(cmd, args) {
+async function call(cmd, args, options) {
   try {
-    return await invoke(cmd, args);
+    return await invoke(cmd, args, options);
   } catch (e) {
     throw toError(e);
   }
@@ -23,7 +23,8 @@ export const storageGetKeys = () => call('storage_get_keys');
 export const storageSet = (key, value) => call('storage_set', { key, value });
 export const storageRemove = (keys) => call('storage_remove', { keys });
 
-// akari.keep (the "never lock" key) has its own commands (ARCHITECTURE.md §6.7).
+// akari.keep (the "never lock" key) has its own commands and lives in keep.bin,
+// wrapped with DPAPI (ARCHITECTURE.md §6.7).
 export const keepGet = () => call('keep_get');
 export const keepSet = (value) => call('keep_set', { dek: value?.dek });
 export const keepRemove = () => call('keep_remove');
@@ -36,6 +37,22 @@ export const alarmCreate = (name, delayMs) => call('alarm_create', { name, delay
 export const alarmClear = (name) => call('alarm_clear', { name });
 
 export const clipboardScheduleClear = (seconds) => call('clipboard_schedule_clear', { seconds });
+export const clipboardCopy = (text, secret, clearSeconds = 0) => call('clipboard_copy', { text, secret, clearSeconds });
+
+/**
+ * Shows the native save dialog for `bytes` (a Uint8Array) with a suggested
+ * name. Resolves `{ saved }`. The bytes go as the raw IPC body; the page never
+ * chooses the path (ARCHITECTURE.md §5.2).
+ */
+export const saveFile = (name, bytes) =>
+  call('save_file', bytes, { headers: { 'x-akari-file-name': encodeURIComponent(name) } });
+
+/** Desktop-only settings in desktop.json (ARCHITECTURE.md §6.8). */
+export const desktopSettingsGet = () => call('desktop_settings_get');
+export const desktopSettingsSet = (patch) => call('desktop_settings_set', { patch });
+
+/** First-run migration: stores a backup's record and attachment boxes unchanged (§10.1). */
+export const migrateAdopt = (record, attachments) => call('migrate_adopt', { record, attachments });
 
 export const openExternal = (url) => call('open_external', { url });
 

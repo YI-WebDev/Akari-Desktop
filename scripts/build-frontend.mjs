@@ -67,20 +67,23 @@ function main() {
   if (!existsSync(join(ext, 'src', 'popup', 'popup.html'))) {
     fail('vendor/akari is missing. Run: git submodule update --init');
   }
+  // Collect every pre-check problem before stopping, so one does not hide another.
+  const pre = [];
   const status = git('status', '--porcelain');
-  if (status.trim() && !allowDirty) fail(`vendor/akari has local changes:\n${status}Commit or discard them, or pass --allow-dirty.`);
+  if (status.trim() && !allowDirty) pre.push(`vendor/akari has local changes:\n${status}Commit or discard them, or pass --allow-dirty.`);
   const head = git('rev-parse', 'HEAD').trim();
   // The submodule must be at the commit this repository pinned (the gitlink in the index).
   const pinned = (execFileSync('git', ['-C', root, 'ls-files', '-s', '--', 'vendor/akari'], { encoding: 'utf8' }).split(/\s+/)[1] || '').trim();
   if (head !== pinned) {
     const msg = `vendor/akari is at ${head.slice(0, 7)} but this repository pins ${pinned.slice(0, 7) || '(nothing)'}.`;
-    if (!allowDirty) fail(`${msg} Run: git submodule update`);
-    console.warn(`build-frontend: warning: ${msg}`);
+    if (!allowDirty) pre.push(`${msg} Run: git submodule update`);
+    else console.warn(`build-frontend: warning: ${msg}`);
   }
   // Only tracked, unmodified desktop/ files go into a release build; stray files would
   // be served from the same origin as the vault (with the same IPC permissions).
   const desktopStatus = execFileSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=all', '--', 'desktop'], { encoding: 'utf8' });
-  if (desktopStatus.trim() && !allowDirty) fail(`desktop/ has uncommitted or untracked files:\n${desktopStatus}`);
+  if (desktopStatus.trim() && !allowDirty) pre.push(`desktop/ has uncommitted or untracked files:\n${desktopStatus}`);
+  if (pre.length) fail(pre.join('\n'));
 
   // Retries: OneDrive or an editor may hold a file open for a moment.
   rmSync(dist, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

@@ -240,6 +240,50 @@
   Object.assign(chrome, { runtime, storage, alarms, i18n, tabs });
   globalThis.chrome = chrome;
 
+  // ---- platform layer (Akari's shared/platform.js reads this once) --------
+  // docs/upstream-changes.md U1. Akari builds without platform.js ignore it.
+  const MAX_SAVE_BYTES = 64 * 1024 * 1024;
+  const MAX_FILE_NAME_CHARS = 255;
+
+  // A suggested name for the save dialog that Rust accepts (commands.rs
+  // validate_file_name). Akari keeps attachment names from other systems as
+  // they are (e.g. "memo: 2026.txt"); the extension's browser fixes such names
+  // when downloading, so do the same here instead of failing.
+  function safeFileName(name) {
+    let s = String(name ?? '');
+    if (typeof s.toWellFormed === 'function') s = s.toWellFormed();
+    s = s.replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/g, '_');
+    s = Array.from(s).slice(0, MAX_FILE_NAME_CHARS).join('').replace(/[. ]+$/, '');
+    return s.replace(/[. ]/g, '') ? s : 'download';
+  }
+  globalThis.__akariPlatform = Object.freeze({
+    kind: 'desktop',
+    can: Object.freeze({
+      autofill: false,
+      passkeyPage: false,
+      appFill: false, // Phase 4.
+      captureQr: false,
+      startFromBackup: true,
+    }),
+    /** Native save dialog. true = saved, false = the user cancelled. Throws on failure. */
+    async saveFile(name, blob) {
+      const ipc = await ipcReady;
+      const buffer = await blob.arrayBuffer();
+      if (buffer.byteLength > MAX_SAVE_BYTES) throw Object.assign(new Error('The file is too large'), { code: 'QUOTA' });
+      const res = await ipc.saveFile(safeFileName(name), new Uint8Array(buffer));
+      return res?.saved === true;
+    },
+    /** Writes the clipboard in Rust; secrets stay out of the clipboard history. */
+    async copy(value, { secret = false } = {}) {
+      const ipc = await ipcReady;
+      await ipc.clipboardCopy(String(value), secret === true);
+    },
+    /** The first-run "start from an Akari backup" page (docs/UI-SHARING.md §9.2). */
+    async startFromBackup() {
+      location.assign(new URL('../../desktop/views/restore.html', location.href).href);
+    },
+  });
+
   // Hooks for services.js only (not part of chrome.*).
   globalThis.__akariDesktopShim = Object.freeze({
     fireAlarm: (name) => onAlarm.fire({ name: String(name), scheduledTime: Date.now() }),

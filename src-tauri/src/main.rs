@@ -1,5 +1,6 @@
-// Akari Desktop (phase 1): one window running Akari's popup unchanged, with
-// storage, session and the auto-lock timer in Rust memory.
+// Akari Desktop (phase 2): one window running Akari's popup unchanged.
+// Storage is on disk under %APPDATA%\Akari\ (akari-store); the session and
+// the auto-lock timer stay in Rust memory.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alarms;
@@ -7,11 +8,15 @@ mod clipboard;
 mod commands;
 mod session;
 
+use std::path::PathBuf;
+
+use akari_store::{DesktopSettingsFile, FileStore, KeepFile};
 use commands::{AppState, MAIN_LABEL};
 use serde_json::json;
 use tauri::webview::NewWindowResponse;
-use tauri::{Manager, Url, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 /// How long the page gets to finish an auto-lock before Rust locks by itself.
 const LOCK_CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -52,20 +57,71 @@ fn harden_webview2(_window: &tauri::WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The folder name under %APPDATA% (FOLDERID_RoamingAppData). Fixed; not
+/// derived from the app identifier (docs/ARCHITECTURE.md §6.1).
+const DATA_FOLDER: &str = "Akari";
+
+/// Size, position and maximized only. Not VISIBLE: a window hidden at exit
+/// would otherwise start hidden (§8.5).
+fn window_state_flags() -> StateFlags {
+    StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED
+}
+
+/// Debug builds only: tests point the data folder (and the window-state file)
+/// at a temporary folder. Release builds ignore the variable.
+fn test_data_dir() -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        std::env::var_os("AKARI_DESKTOP_DATA_DIR").map(PathBuf::from).filter(|p| p.is_absolute())
+    } else {
+        None
+    }
+}
+
+fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
+    match test_data_dir() {
+        Some(dir) => Ok(dir),
+        None => Ok(app.path().data_dir()?.join(DATA_FOLDER)),
+    }
+}
+
+/// A second launch: bring the existing window forward (unless it was started
+/// minimized at sign-in).
+fn show_main(app: &AppHandle, args: &[String]) {
+    if args.iter().any(|a| a == "--minimized") {
+        return;
+    }
+    if let Some(main) = app.get_webview_window(MAIN_LABEL) {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+}
+
 fn main() {
+    let mut window_state = tauri_plugin_window_state::Builder::new().with_state_flags(window_state_flags());
+    if let Some(dir) = test_data_dir() {
+        window_state = window_state.with_filename(dir.join("window-state.json").to_string_lossy());
+    }
     tauri::Builder::default()
+        // First, as the plugin requires (§8.4).
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| show_main(app, &args)))
+        .plugin(window_state.build())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState::new())
         .setup(|app| {
+            let dir = data_dir(app.handle())?;
+            let store = FileStore::open(&dir)?;
+            app.manage(AppState::new(Box::new(store), KeepFile::new(&dir), DesktopSettingsFile::new(&dir)));
+
             // Timers in Rust. Clipboard: clear here. Auto-lock: tell the page;
             // if no page is listening, lock in Rust.
             let handle = app.handle().clone();
             app.state::<AppState>().alarms.spawn(move |name| {
+                let state = handle.state::<AppState>();
                 if name == clipboard::CLIPBOARD_ALARM {
-                    clipboard::clear();
+                    state.clear_clipboard();
                     return;
                 }
-                let state = handle.state::<AppState>();
                 let generation = state.session_generation();
                 if !state.notify(json!({ "type": "alarm", "name": name })) {
                     state.force_lock();
@@ -109,7 +165,7 @@ fn main() {
                     }
                     NewWindowResponse::Deny
                 })
-                // No downloads until the native save dialog exists (platform layer, phase 2).
+                // Files are saved through save_file and the native dialog; never as downloads.
                 .on_download(|_webview, _event| false)
                 .build()?;
             harden_webview2(&main)?;
@@ -129,11 +185,32 @@ fn main() {
             commands::alarm_create,
             commands::alarm_clear,
             commands::clipboard_schedule_clear,
+            commands::clipboard_copy,
+            commands::save_file,
+            commands::migrate_adopt,
+            commands::desktop_settings_get,
+            commands::desktop_settings_set,
             commands::events_subscribe,
             commands::open_external,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Akari");
+        .on_window_event(|window, event| {
+            // Closing the window ends the app for now (the tray comes in phase 4).
+            // Save the window state here too, not only at exit (§8.5).
+            if window.label() == MAIN_LABEL && matches!(event, WindowEvent::CloseRequested { .. }) {
+                let _ = window.app_handle().save_window_state(window_state_flags());
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Akari")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                // A pending clipboard clear runs now (§8.3), and the data key
+                // never outlives the process (P-3). keep.bin stays.
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.wipe_on_exit();
+                }
+            }
+        });
 }
 
 #[cfg(test)]

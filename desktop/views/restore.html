@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Akari</title>
+<!-- Akari Desktop: first-run "start from an Akari backup" (docs/UI-SHARING.md §9.2, docs/ARCHITECTURE.md §10.1).
+     Only Akari's own stylesheets and classes; no desktop-only CSS. -->
+<script src="../shim/chrome.js"></script>
+<script src="../../src/shared/theme.js"></script>
+<link rel="stylesheet" href="../../src/shared/tokens.css">
+<link rel="stylesheet" href="../../src/assets/fonts/fonts.css">
+<link rel="stylesheet" href="../../src/popup/popup.css">
+<link rel="stylesheet" href="../desktop.css">
+<script type="module" src="restore.js"></script>
+</head>
+<body>
+<div id="app" class="app" data-phase="boot">
+  <section id="gate" class="gate on" data-mode="setup" aria-labelledby="restoreTitle">
+    <div class="gate-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">灯</span>
+        <div>
+          <h1 id="restoreTitle" class="brand-name">Akari</h1>
+          <div id="restoreSub" class="brand-sub"></div>
+        </div>
+      </div>
+
+      <form id="restoreForm" class="gate-form" novalidate>
+        <label id="fileLabel" class="gate-label" for="restoreFile"></label>
+        <p id="fileNote" class="gate-note"></p>
+        <div class="gate-field"><input id="restoreFile" type="file" accept=".json,application/json" disabled></div>
+        <label id="pwLabel" class="gate-label" for="restorePw"></label>
+        <div class="gate-row">
+          <div class="gate-field"><input id="restorePw" type="password" autocomplete="current-password" disabled></div>
+          <button id="restoreGo" class="gate-go" type="submit" disabled></button>
+        </div>
+        <p id="restoreCaps" class="gate-caps" aria-live="polite"></p>
+        <div id="restoreStatus" class="gate-status" aria-live="polite"></div>
+        <button id="restoreCancel" class="btn-text" type="button"></button>
+      </form>
+
+      <div id="restoreLog" class="boot" role="log"></div>
+    </div>
+  </section>
+</div>
+</body>
+</html>

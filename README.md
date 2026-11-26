@@ -3,9 +3,12 @@
 ブラウザ拡張のパスワードマネージャー [Akari（灯）](https://github.com/YI-WebDev/Akari) の、Windows 11 用デスクトップアプリです（Tauri 2＋WebView2）。
 
 - UI は拡張と同じものです。Akari の `extension/src/` を submodule（`vendor/akari`）から変えずに読み込み、`chrome.*` を shim（`desktop/shim/`）で置き換えます。
-- いまはフェーズ 1（骨組み）です。
-  - 保存先はメモリだけなので、アプリを終了すると保管庫は消えます。
-  - ファイルへの保存、移行、保存ダイアログは、フェーズ 2 で入れます。
+- いまはフェーズ 2（保存と移行）です。
+  - 保管庫は `%APPDATA%\Akari\` にファイルで保存します（`vault.json`、`settings.json`、`backup.json`、`att\<uuid>.json`）。どれも暗号文か平文の設定だけで、書き込みは一時ファイルから置き換えます。
+  - 自動ロック「しない」の鍵は `keep.bin` に、Windows の DPAPI（今のユーザー）で包んで置きます。
+  - 初回の画面の「Akari のバックアップから始める」で、拡張のバックアップをそのまま取り込めます。
+  - 書き出しは Windows の保存ダイアログで保存します。秘密のコピーは、クリップボードの履歴とクラウドに残らない形式を付けます。
+  - 上の 2 つ（と初回の入口）は、Akari 側の platform 層（`shared/platform.js`）が要ります。Akari にまだ入っていないので、今は `vendor/akari` に手元の変更を当てて動かしています（下の「既知の制限」）。
 
 ## 開発を始める（Windows 11、PowerShell）
 
@@ -52,7 +55,7 @@ Git Bash から `cargo` を動かすと、Git 付属の `link` が MSVC のリ�
 |---|---|
 | `npm test` | JS のテスト。ビルドの差し込み、desktop.css の禁止事項、shim。shim のテストは、偽の Tauri の上で本物の vault-service を動かします |
 | `cargo test --workspace` | Rust のテスト。保存のキーの許可リストと上限、session、自動ロックのタイマー、URL の検査 |
-| `npm run e2e` | WebView2 の E2E。デバッグ版を起動し、Playwright の `connectOverCDP` で Akari の画面を操作します |
+| `npm run e2e` | WebView2 の E2E。デバッグ版を起動し、Playwright の `connectOverCDP` で Akari の画面を操作します。保存先は一時フォルダ（デバッグ版だけが読む `AKARI_DESKTOP_DATA_DIR`）です。クリップボードを書き換え、保存ダイアログを操作します。ほかの Akari Desktop を閉じてから動かしてください（単一インスタンス） |
 
 ## Akari の更新を取り込む
 
@@ -66,6 +69,9 @@ submodule を進めて、変わったファイルと見直す場所を出しま�
 
 | プラグイン | 理由 |
 |---|---|
+| single-instance 2.5.5 | 2 つ目の起動で、前からある窓を前に出すため（要件）。JS の API はありません |
+| window-state 2.5.0 | 窓の大きさ・位置・最大化を覚えるため（要件）。表示中かどうかは覚えません。Rust の側からだけ使い、JS には権限を与えていません |
+| dialog 2.8.4 | 書き出しの保存ダイアログを Rust から出すため。保存先は利用者がダイアログで選び、JS はパスを渡せません。JS には権限を与えていません |
 | opener 2.7.3 | 外部のリンク（http / https だけ）を既定のブラウザで開くため。Rust の側からだけ使い、JS には権限を与えていません |
 
 本体は `tauri` 2.12.7 です。CVE-2026-42184（GHSA-7gmj-67g7-phm9）は 2.11.1 で直っているので、2.11.1 以上が必須です。
@@ -73,6 +79,11 @@ submodule を進めて、変わったファイルと見直す場所を出しま�
 ## 設計の文書
 
 `docs/` の設計文書（ARCHITECTURE、UI-SHARING、upstream-changes、APP-FILL）は、手元だけに置いています（`.gitignore`）。
+
+## 既知の制限（フェーズ 2）
+
+- platform 層（Akari の upstream 変更 U1）は、Akari の別の作業ツリーで作ってあり、まだ Akari に入っていません。`vendor/akari` には、その変更をコミットせずに当てています。この状態では厳しいビルド（`node scripts/build-frontend.mjs`）は止まり、`--allow-dirty` のビルドだけが通ります。Akari に入ったら submodule をその commit に進めます。
+- 新しく足したデスクトップの文言（初回の移行の画面）は、Akari の i18n に入るまで画面の中に日本語と英語を持っています。
 
 ## 配布について
 

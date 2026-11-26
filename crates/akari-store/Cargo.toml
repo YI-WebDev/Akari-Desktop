@@ -1,10 +1,21 @@
 [package]
 name = "akari-store"
 version = "0.1.0"
-description = "Storage for Akari Desktop: key allowlist, size limits, revisions. Handles ciphertext and plain settings only; never decrypts."
+description = "Storage for Akari Desktop: key allowlist, size limits, revisions, atomic files and the DPAPI keep file. Handles ciphertext and plain settings only; never decrypts the vault."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
 serde_json = "1"
+zeroize = "1"
+# Same version as the rest of the workspace already pulls in (no second copy).
+sha2 = "0.10.9"
+
+[target.'cfg(windows)'.dependencies]
+# Same version Tauri already uses. Atomic replace (MoveFileExW) and DPAPI.
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_Security_Cryptography",
+] }

@@ -1,7 +1,7 @@
 // Runs the built shim (dist/desktop/shim) and the real Akari vault-service in
 // Node, with a fake Tauri IPC that behaves like the Rust commands.
-// Covers the phase 1 goal at the service level: create, lock, unlock, add,
-// edit and delete items through chrome.runtime.sendMessage.
+// Covers, at the service level: create, lock, unlock, add, edit and delete
+// items, attachments, the desktop platform object and the first-run restore.
 
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,46 +17,186 @@ const ORIGIN = 'https://tauri.localhost';
 const PASSWORD = 'correct horse battery staple';
 
 const backend = {
-  store: new Map(),
+  store: new Map(), // key -> { rev, value }
   keep: null,
   session: new Map(),
   alarms: new Map(),
   calls: [],
   clipboardClears: [],
+  copies: [],
+  saves: [],
+  saveAnswer: true,
+  desktop: { version: 1, lockOnSessionLock: true, lockOnSuspend: true, appFill: true, shortcut: null },
   send: null,
 };
 const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
-function fakeInvoke(cmd, args = {}) {
+// The same rules as the Rust commands (crates/akari-store, src-tauri/src/commands.rs,
+// session.rs): key allowlist, value shapes, size limits, revisions (phase 1 finding C-4).
+const KIB = 1024;
+const MIB = 1024 * KIB;
+const ATT_RE = /^akari\.att\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MAX_BYTES = { vault: 64 * MIB, settings: 64 * KIB, backup: 64 * KIB, att: 7 * MIB };
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const byteSize = (v) => Buffer.byteLength(JSON.stringify(v));
+
+function kindOf(key) {
+  if (key === 'akari.vault') return 'vault';
+  if (key === 'akari.settings') return 'settings';
+  if (key === 'akari.backup') return 'backup';
+  if (typeof key === 'string' && ATT_RE.test(key)) return 'att';
+  throw fail('INVALID', 'key is not allowed');
+}
+
+function checkValue(kind, value) {
+  if (!isObject(value)) throw fail('INVALID', 'invalid value: not an object');
+  if (kind === 'att') {
+    const keys = Object.keys(value);
+    const ok = keys.length === 3 && typeof value.v === 'number' && typeof value.iv === 'string' && typeof value.ct === 'string';
+    if (!ok) throw fail('INVALID', 'invalid value: attachment box must be { v, iv, ct }');
+  }
+  const size = byteSize(value);
+  if (size > MAX_BYTES[kind]) throw fail('QUOTA', 'value is too large');
+  return size;
+}
+
+const isDek = (b64) => typeof b64 === 'string' && /^[A-Za-z0-9+/]*={0,2}$/.test(b64) && Buffer.from(b64, 'base64').length === 32;
+
+function setValue(key, value, expectedRev) {
+  const kind = kindOf(key);
+  checkValue(kind, value);
+  const current = backend.store.get(key)?.rev ?? 0;
+  if (expectedRev != null && expectedRev !== current) throw fail('CONFLICT', `revision mismatch (current ${current})`);
+  backend.store.set(key, { rev: current + 1, value: copy(value) });
+  return current + 1;
+}
+
+function migrateAdopt({ record, attachments }) {
+  const recordOk = isObject(record) && Number.isInteger(record.version) && isObject(record.kdf)
+    && isObject(record.wrappedKey) && isObject(record.data);
+  if (!recordOk) throw fail('INVALID', 'invalid value: record must be { version, kdf, wrappedKey, data }');
+  checkValue('vault', record);
+  if (!isObject(attachments)) throw fail('INVALID', 'attachments');
+  if (backend.store.has('akari.vault')) throw fail('CONFLICT', 'revision mismatch');
+  let skipped = 0;
+  const valid = [];
+  for (const [id, box] of Object.entries(attachments)) {
+    const key = `akari.att.${id}`;
+    try {
+      checkValue(kindOf(key), box);
+      valid.push([key, box]);
+    } catch {
+      skipped++;
+    }
+  }
+  const toWrite = [];
+  for (const [key, box] of valid) {
+    const existing = backend.store.get(key);
+    if (!existing) toWrite.push([key, box]);
+    else if (JSON.stringify(existing.value) !== JSON.stringify(box)) throw fail('CONFLICT', 'revision mismatch');
+  }
+  for (const [key, box] of toWrite) setValue(key, box, 0);
+  setValue('akari.vault', record, 0);
+  return { skipped };
+}
+
+function fakeInvoke(cmd, args = {}, options = {}) {
   backend.calls.push(cmd);
+  if (cmd === 'save_file') {
+    if (!(args instanceof Uint8Array)) throw fail('INVALID', 'file contents must be bytes');
+    // validate_file_name in commands.rs.
+    const name = decodeURIComponent(options?.headers?.['x-akari-file-name'] ?? '');
+    const chars = Array.from(name).length;
+    if (!chars || chars > 255 || !name.replace(/^[. ]+|[. ]+$/g, '') || /[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/.test(name)) {
+      throw fail('INVALID', 'invalid file name');
+    }
+    if (args.length > 64 * MIB) throw fail('QUOTA', 'file is too large');
+    backend.saves.push({ name, bytes: Buffer.from(args) });
+    return { saved: backend.saveAnswer };
+  }
   args = copy(args);
   switch (cmd) {
     case 'plugin:app|version': return '0.1.0';
     case 'storage_get': {
       if (!Array.isArray(args.keys)) throw fail('INVALID', 'keys');
+      args.keys.forEach(kindOf);
       const out = {};
-      for (const k of args.keys) if (backend.store.has(k)) out[k] = copy(backend.store.get(k));
+      let total = 0;
+      for (const k of args.keys) {
+        const e = backend.store.get(k);
+        if (!e || k in out) continue;
+        total += byteSize(e.value);
+        if (total > 64 * MIB) throw fail('QUOTA', 'response is too large');
+        out[k] = copy(e.value);
+      }
       return out;
     }
-    case 'storage_get_keys': return [...backend.store.keys()];
-    case 'storage_set':
-      if (args.key === 'akari.keep' || args.key.startsWith('akari.session')) throw fail('INVALID', 'key');
-      backend.store.set(args.key, args.value);
-      return { rev: 1 };
+    case 'storage_get_keys': return [...backend.store.keys()].sort();
+    case 'storage_set': return { rev: setValue(args.key, args.value, args.expectedRev) };
     case 'storage_remove':
+      if (!Array.isArray(args.keys)) throw fail('INVALID', 'keys');
+      args.keys.forEach(kindOf);
       for (const k of args.keys) backend.store.delete(k);
       return null;
     case 'keep_get': return backend.keep ? { dek: backend.keep } : null;
-    case 'keep_set': backend.keep = args.dek; return null;
+    case 'keep_set':
+      if (!isDek(args.dek)) throw fail('INVALID', 'session value has the wrong shape');
+      backend.keep = args.dek;
+      return null;
     case 'keep_remove': backend.keep = null; return null;
-    case 'session_get': return backend.session.has(args.key) ? copy(backend.session.get(args.key)) : null;
-    case 'session_set': backend.session.set(args.key, args.value); return null;
-    case 'session_remove': backend.session.delete(args.key); return null;
-    case 'alarm_create': backend.alarms.set(args.name, args.delayMs); return null;
-    case 'alarm_clear': return backend.alarms.delete(args.name);
+    case 'session_get':
+      if (args.key !== 'akari.session' && args.key !== 'akari.swept') throw fail('INVALID', 'session key is not allowed');
+      return backend.session.has(args.key) ? copy(backend.session.get(args.key)) : null;
+    case 'session_set': {
+      const v = args.value;
+      if (args.key === 'akari.session') {
+        if (!isObject(v) || Object.keys(v).length !== 1 || !isDek(v.dek)) throw fail('INVALID', 'session value has the wrong shape');
+      } else if (args.key === 'akari.swept') {
+        if (v !== true) throw fail('INVALID', 'session value has the wrong shape');
+      } else {
+        throw fail('INVALID', 'session key is not allowed');
+      }
+      backend.session.set(args.key, v);
+      return null;
+    }
+    case 'session_remove':
+      if (args.key !== 'akari.session' && args.key !== 'akari.swept') throw fail('INVALID', 'session key is not allowed');
+      backend.session.delete(args.key);
+      return null;
+    case 'alarm_create':
+      if (args.name !== 'akari-autolock' || !(args.delayMs >= 1000 && args.delayMs <= 86400000)) throw fail('INVALID', 'alarm');
+      backend.alarms.set(args.name, args.delayMs);
+      return null;
+    case 'alarm_clear':
+      if (args.name !== 'akari-autolock') throw fail('INVALID', 'unknown alarm');
+      return backend.alarms.delete(args.name);
     case 'open_external': backend.opened = args.url; return null;
-    case 'clipboard_schedule_clear': backend.clipboardClears.push(args.seconds); return null;
+    case 'clipboard_schedule_clear':
+      if (!(args.seconds >= 0 && args.seconds <= 3600)) throw fail('INVALID', 'Invalid seconds');
+      backend.clipboardClears.push(args.seconds);
+      return null;
+    case 'clipboard_copy':
+      if (typeof args.text !== 'string' || Buffer.byteLength(args.text) > 64 * KIB) throw fail('QUOTA', 'text is too large');
+      if (typeof args.secret !== 'boolean' || !(args.clearSeconds >= 0 && args.clearSeconds <= 3600)) throw fail('INVALID', 'args');
+      backend.copies.push(args);
+      return null;
+    case 'migrate_adopt': return migrateAdopt(args);
+    case 'desktop_settings_get': return { ...backend.desktop, shortcutError: null };
+    case 'desktop_settings_set': {
+      // DesktopSettings::apply_patch in crates/akari-store/src/desktop.rs.
+      if (!isObject(args.patch)) throw fail('INVALID', 'patch');
+      const next = { ...backend.desktop };
+      for (const [k, v] of Object.entries(args.patch)) {
+        if (k === 'version' && v === 1) continue;
+        if (['lockOnSessionLock', 'lockOnSuspend', 'appFill'].includes(k) && typeof v === 'boolean') next[k] = v;
+        else if (k === 'shortcut' && (v === null || (typeof v === 'string' && /^(Ctrl\+)?(Shift\+)?(Alt\+)?([A-Z0-9]|F([1-9]|1[0-13-9]|2[0-4]))$/.test(v) && /Ctrl|Alt/.test(v)
+          && !/^Ctrl\+(Shift\+)?Alt\+[A-Z0-9]$/.test(v) && v !== 'Ctrl+Shift+L' && v !== 'Alt+F4'))) next[k] = v;
+        else throw fail('INVALID', 'invalid value: unknown or invalid setting');
+      }
+      backend.desktop = next;
+      return { ...next, shortcutError: null };
+    }
     case 'events_subscribe': return null;
     default: throw fail('INTERNAL', `unknown command ${cmd}`);
   }
@@ -81,13 +221,13 @@ before(async () => {
       return id;
     },
     unregisterCallback(id) { callbacks.delete(id); },
-    async invoke(cmd, args) {
+    async invoke(cmd, args, options) {
       if (cmd === 'events_subscribe') {
         const id = args.channel.id;
         let index = 0;
         backend.send = (message) => callbacks.get(id)({ index: index++, message });
       }
-      return fakeInvoke(cmd, args);
+      return fakeInvoke(cmd, args, options);
     },
   };
 
@@ -247,6 +387,160 @@ test('clipboard clearing is scheduled in Rust, with the extension\'s rules for s
 
 test('storage.get(null) is refused instead of reading everything', async () => {
   await assert.rejects(chrome.storage.local.get(null), /not supported/);
+});
+
+test('the fake Tauri refuses what Rust refuses', async () => {
+  await assert.rejects(chrome.storage.local.set({ 'akari.att.0123ABCD-4567-89ab-cdef-0123456789ab': { v: 1, iv: 'a', ct: 'b' } }), /not allowed/);
+  await assert.rejects(chrome.storage.local.set({ 'akari.att.0123abcd-4567-89ab-cdef-0123456789ab': { v: 1, iv: 'a' } }), /attachment box/);
+  await assert.rejects(chrome.storage.local.set({ 'akari.settings': { big: 'x'.repeat(64 * 1024) } }), /too large/);
+  await assert.rejects(chrome.storage.local.get(['akari.session']), /not allowed/);
+  await assert.rejects(chrome.storage.local.set({ 'akari.keep': { dek: 'AAEC' } }), /wrong shape/);
+  await assert.rejects(chrome.storage.session.set({ 'akari.session': { dek: 'AAEC' } }), /wrong shape/);
+});
+
+test('attachments are stored as { v, iv, ct } boxes and read back', async () => {
+  assert.equal((await send(MSG.VAULT_UNLOCK, { masterPassword: PASSWORD })).ok, true);
+  const saved = await send(MSG.VAULT_SAVE_ITEM, { item: login({ title: 'With a file' }) });
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  const itemId = saved.data.item.id;
+  const bytes = Buffer.from('attachment bytes \u0000\u0001ÿ');
+  const added = await send(MSG.VAULT_ADD_ATTACHMENT, { itemId, name: 'note.bin', mime: 'application/octet-stream', data: bytes.toString('base64') });
+  assert.equal(added.ok, true, JSON.stringify(added));
+  const attKeys = [...backend.store.keys()].filter((k) => k.startsWith('akari.att.'));
+  assert.equal(attKeys.length, 1);
+  assert.deepEqual(Object.keys(backend.store.get(attKeys[0]).value).sort(), ['ct', 'iv', 'v']);
+  const item = (await send(MSG.VAULT_GET_ALL)).data.items.find((i) => i.id === itemId);
+  const got = await send(MSG.VAULT_GET_ATTACHMENT, { itemId, attachmentId: item.attachments[0].id });
+  assert.equal(got.ok, true, JSON.stringify(got));
+  assert.equal(got.data.data, bytes.toString('base64'));
+});
+
+test('the desktop platform object: copy and saveFile go to Rust', async () => {
+  const p = globalThis.__akariPlatform;
+  assert.equal(p.kind, 'desktop');
+  assert.ok(Object.isFrozen(p) && Object.isFrozen(p.can));
+  assert.deepEqual({ ...p.can }, { autofill: false, passkeyPage: false, appFill: false, captureQr: false, startFromBackup: true });
+
+  backend.copies.length = 0;
+  await p.copy('secret value', { secret: true });
+  await p.copy('alice');
+  assert.deepEqual(backend.copies, [
+    { text: 'secret value', secret: true, clearSeconds: 0 },
+    { text: 'alice', secret: false, clearSeconds: 0 },
+  ]);
+
+  backend.saves.length = 0;
+  backend.saveAnswer = true;
+  assert.equal(await p.saveFile('akari-backup 写.json', new Blob(['{"a":1}'], { type: 'application/json' })), true);
+  assert.deepEqual(backend.saves.map((s) => [s.name, s.bytes.toString()]), [['akari-backup 写.json', '{"a":1}']]);
+  backend.saveAnswer = false;
+  assert.equal(await p.saveFile('x.csv', new Blob(['a'])), false, 'cancelled in the dialog');
+  backend.saveAnswer = true;
+  backend.saves.length = 0;
+  const long = 'x'.repeat(300) + '.txt';
+  for (const name of ['a/b.json', 'memo: 2026?.txt', 'a\\b|c*"d<e>.txt', 'tab\there\u0085.txt', 'end dots. . .', '...', '', long, 'lone \ud800 surrogate.txt']) {
+    assert.equal(await p.saveFile(name, new Blob(['a'])), true, `${name} is saved under a name Rust accepts`);
+  }
+  assert.deepEqual(backend.saves.map((s) => s.name), [
+    'a_b.json', 'memo_ 2026_.txt', 'a_b_c__d_e_.txt', 'tab_here_.txt', 'end dots', 'download', 'download', 'x'.repeat(255),
+    'lone � surrogate.txt',
+  ]);
+});
+
+test('desktop settings: read the defaults, patch, and reject a whole bad patch', async () => {
+  const ipc = await import(pathToFileURL(join(dist, 'desktop', 'shim', 'ipc.js')).href);
+  assert.deepEqual(await ipc.desktopSettingsGet(), {
+    version: 1, lockOnSessionLock: true, lockOnSuspend: true, appFill: true, shortcut: null, shortcutError: null,
+  });
+  const next = await ipc.desktopSettingsSet({ lockOnSuspend: false, shortcut: 'Ctrl+Shift+F9' });
+  assert.equal(next.lockOnSuspend, false);
+  assert.equal(next.shortcut, 'Ctrl+Shift+F9');
+  for (const bad of [{ appFill: false, unknown: 1 }, { shortcut: 'Ctrl+Shift+L' }, { shortcut: 'Ctrl+Alt+A' }, { appFill: 'no' }]) {
+    await assert.rejects(ipc.desktopSettingsSet(bad), (e) => e.code === 'INVALID', JSON.stringify(bad));
+  }
+  assert.deepEqual(await ipc.desktopSettingsGet(), { ...next }, 'nothing changed by the rejected patches');
+});
+
+test('restore: a backup whose data was written by a newer Akari asks to update the app', async () => {
+  const { restore, RestoreError } = await import(pathToFileURL(join(dist, 'desktop', 'views', 'restore-core.js')).href);
+  const { createVaultRecord } = await import(pathToFileURL(join(dist, 'src', 'lib', 'vault', 'record.js')).href);
+  const { DATA_SCHEMA } = await import(pathToFileURL(join(dist, 'src', 'lib', 'vault', 'schema.js')).href);
+  const { exportBackup } = await import(pathToFileURL(join(dist, 'src', 'lib', 'vault', 'backup.js')).href);
+  const record = await createVaultRecord('newer password', { schema: DATA_SCHEMA + 1, vaults: [], items: [], trash: [] }, { iterations: 1000 });
+  const adopted = [];
+  const deps = { adopt: async (...a) => { adopted.push(a); return { skipped: 0 }; }, send: async () => ({ ok: true }) };
+  await assert.rejects(
+    restore({ text: exportBackup(record), password: 'newer password' }, deps),
+    (e) => e instanceof RestoreError && e.code === 'NEWER',
+  );
+  assert.equal(adopted.length, 0, 'nothing is stored');
+});
+
+test('first-run restore: the backup is stored unchanged and opens with the same password', async () => {
+  const { restore, RestoreError } = await import(pathToFileURL(join(dist, 'desktop', 'views', 'restore-core.js')).href);
+  const ipc = await import(pathToFileURL(join(dist, 'desktop', 'shim', 'ipc.js')).href);
+  const deps = { adopt: ipc.migrateAdopt, send: (m) => chrome.runtime.sendMessage(m) };
+
+  assert.equal((await send(MSG.VAULT_UNLOCK, { masterPassword: PASSWORD })).ok, true);
+  const before = (await send(MSG.VAULT_GET_ALL)).data;
+  const withFile = before.items.find((i) => i.attachments?.length);
+  assert.ok(withFile, 'the vault has an attachment to carry over');
+  const attBefore = (await send(MSG.VAULT_GET_ATTACHMENT, { itemId: withFile.id, attachmentId: withFile.attachments[0].id })).data.data;
+  const { json } = (await send(MSG.VAULT_EXPORT)).data;
+  const recordBefore = backend.store.get('akari.vault').value;
+
+  // A new PC: nothing stored yet.
+  assert.equal((await send(MSG.VAULT_LOCK)).ok, true);
+  const snapshot = new Map(backend.store);
+  backend.store.clear();
+  backend.keep = null;
+  assert.equal((await send(MSG.VAULT_STATUS)).data.initialized, false);
+
+  // Wrong password, not a backup, an unknown backup format version: nothing is written.
+  await assert.rejects(restore({ text: json, password: 'wrong password' }, deps), (e) => e instanceof RestoreError && e.code === 'BAD_PASSWORD');
+  await assert.rejects(restore({ text: '{"format":"other"}', password: PASSWORD }, deps), (e) => e.code === 'NOT_BACKUP');
+  await assert.rejects(restore({ text: 'not json', password: PASSWORD }, deps), (e) => e.code === 'NOT_BACKUP');
+  const obj = JSON.parse(json);
+  await assert.rejects(restore({ text: JSON.stringify({ ...obj, version: 99 }), password: PASSWORD }, deps), (e) => e.code === 'NOT_BACKUP');
+  assert.equal(backend.store.size, 0);
+
+  const steps = [];
+  const res = await restore({ text: json, password: PASSWORD }, { ...deps, onStep: (s) => steps.push(s) });
+  assert.deepEqual(res, { skipped: 0, unlocked: true });
+  assert.deepEqual(steps, ['check', 'save', 'unlock']);
+  assert.deepEqual(backend.store.get('akari.vault').value, recordBefore, 'record stored unchanged (not re-encrypted)');
+  const after = (await send(MSG.VAULT_GET_ALL)).data;
+  assert.deepEqual(after.items.map((i) => i.id).sort(), before.items.map((i) => i.id).sort());
+  assert.deepEqual(after.trash.map((i) => i.id).sort(), before.trash.map((i) => i.id).sort(), 'the trash comes along');
+  const attAfter = (await send(MSG.VAULT_GET_ATTACHMENT, { itemId: withFile.id, attachmentId: withFile.attachments[0].id })).data.data;
+  assert.equal(attAfter, attBefore, 'attachment bytes are identical');
+
+  // The same backup again: CONFLICT, and nothing changes.
+  const stored = JSON.stringify([...backend.store]);
+  await assert.rejects(restore({ text: json, password: PASSWORD }, deps), (e) => e.code === 'CONFLICT');
+  assert.equal(JSON.stringify([...backend.store]), stored);
+
+  // Back to the vault the other tests use.
+  backend.store = snapshot;
+  assert.equal((await send(MSG.VAULT_UNLOCK, { masterPassword: PASSWORD })).ok, true);
+});
+
+test('restore stops before writing when an attachment with the same id differs', async () => {
+  const { restore } = await import(pathToFileURL(join(dist, 'desktop', 'views', 'restore-core.js')).href);
+  const ipc = await import(pathToFileURL(join(dist, 'desktop', 'shim', 'ipc.js')).href);
+  const { json } = (await send(MSG.VAULT_EXPORT)).data;
+  const [attId] = Object.keys(JSON.parse(json).attachments);
+  assert.equal((await send(MSG.VAULT_LOCK)).ok, true);
+  const snapshot = new Map(backend.store);
+  backend.store = new Map([[`akari.att.${attId}`, { rev: 1, value: { v: 1, iv: 'b3RoZXI=', ct: 'b3RoZXI=' } }]]);
+  await assert.rejects(
+    restore({ text: json, password: PASSWORD }, { adopt: ipc.migrateAdopt, send: (m) => chrome.runtime.sendMessage(m) }),
+    (e) => e.code === 'CONFLICT',
+  );
+  assert.deepEqual([...backend.store.keys()], [`akari.att.${attId}`], 'no record and no other attachment written');
+  assert.deepEqual(backend.store.get(`akari.att.${attId}`).value, { v: 1, iv: 'b3RoZXI=', ct: 'b3RoZXI=' }, 'existing file unchanged');
+  backend.store = snapshot;
+  assert.equal((await send(MSG.VAULT_UNLOCK, { masterPassword: PASSWORD })).ok, true);
 });
 
 // Keep this test last: it sends every message type (some change settings or lock).

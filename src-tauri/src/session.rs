@@ -1,18 +1,24 @@
 //! What the extension keeps in `chrome.storage.session` (`akari.session`,
-//! `akari.swept`) and the "never lock" key (`akari.keep`). Memory only.
+//! `akari.swept`). Memory only; never written to disk (docs/ARCHITECTURE.md §7.1).
 //!
 //! The data key is held as 32 bytes in a zeroizing buffer and wiped on
-//! removal, lock and exit. Phase 2 moves `akari.keep` to a DPAPI-protected
-//! file (docs/ARCHITECTURE.md §6.7, §7.1).
+//! removal, lock and exit. The base64 copies that cross IPC are received and
+//! returned in zeroizing strings as well (phase 1 finding P-3). Copies made
+//! inside Tauri's own JSON handling cannot be reached from here.
+//!
+//! `akari.keep` (the "never lock" key) is stored by `akari_store::KeepFile`.
+
+use std::fmt;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde_json::{json, Value};
+use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 pub const SESSION_KEY: &str = "akari.session";
 pub const SWEPT_KEY: &str = "akari.swept";
 
-type Dek = Zeroizing<[u8; 32]>;
+pub type Dek = Zeroizing<[u8; 32]>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionError {
@@ -31,17 +37,120 @@ pub fn decode_dek(b64: &str) -> Result<Dek, SessionError> {
     Ok(dek)
 }
 
-fn dek_value(dek: &Dek) -> Value {
-    json!({ "dek": STANDARD.encode(dek.as_slice()) })
+/// `{ dek: <base64> }` as returned to the page; the string is wiped on drop.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DekValue {
+    dek: Zeroizing<String>,
 }
 
-/// `{ dek: <base64 of 32 bytes> }` and nothing else.
-fn dek_from_value(value: &Value) -> Result<Dek, SessionError> {
-    let obj = value.as_object().ok_or(SessionError::InvalidValue)?;
-    if obj.len() != 1 {
-        return Err(SessionError::InvalidValue);
+impl DekValue {
+    pub fn new(dek: &Dek) -> Self {
+        Self { dek: Zeroizing::new(STANDARD.encode(dek.as_slice())) }
     }
-    decode_dek(obj.get("dek").and_then(Value::as_str).ok_or(SessionError::InvalidValue)?)
+}
+
+/// A value returned by `session_get`.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum SessionValue {
+    Dek(DekValue),
+    Flag(bool),
+}
+
+/// A value received by `session_set`: `{ dek: <base64> }` (exactly that key)
+/// or a boolean. The base64 string is wiped on drop. Errors never quote input.
+#[derive(Debug)]
+pub enum SessionInput {
+    Dek(Zeroizing<String>),
+    Flag(bool),
+    Other,
+}
+
+/// Visits any JSON value without failing, so no input ever ends up in an
+/// error message (phase 1 finding P-10). `inner` is true for the value of the
+/// `dek` member: only there is a string accepted.
+struct InputVisitor {
+    inner: bool,
+}
+
+impl<'de> de::DeserializeSeed<'de> for InputVisitor {
+    type Value = SessionInput;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<SessionInput, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for InputVisitor {
+    type Value = SessionInput;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("{ dek } or a boolean")
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<SessionInput, E> {
+        Ok(if self.inner { SessionInput::Other } else { SessionInput::Flag(v) })
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<SessionInput, E> {
+        Ok(if self.inner { SessionInput::Dek(Zeroizing::new(v.to_owned())) } else { SessionInput::Other })
+    }
+
+    fn visit_string<E: de::Error>(self, v: String) -> Result<SessionInput, E> {
+        let v = Zeroizing::new(v);
+        Ok(if self.inner { SessionInput::Dek(v) } else { SessionInput::Other })
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SessionInput, A::Error> {
+        let mut dek = None;
+        let mut other = self.inner;
+        while let Some(key) = map.next_key::<Zeroizing<String>>()? {
+            if !self.inner && key.as_str() == "dek" && dek.is_none() {
+                match map.next_value_seed(InputVisitor { inner: true })? {
+                    SessionInput::Dek(s) => dek = Some(s),
+                    _ => other = true,
+                }
+            } else {
+                map.next_value::<de::IgnoredAny>()?;
+                other = true;
+            }
+        }
+        Ok(match dek {
+            Some(s) if !other => SessionInput::Dek(s),
+            _ => SessionInput::Other,
+        })
+    }
+
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<SessionInput, A::Error> {
+        while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+        Ok(SessionInput::Other)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<SessionInput, E> {
+        Ok(SessionInput::Other)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<SessionInput, E> {
+        Ok(SessionInput::Other)
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<SessionInput, E> {
+        Ok(SessionInput::Other)
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<SessionInput, E> {
+        Ok(SessionInput::Other)
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<SessionInput, E> {
+        Ok(SessionInput::Other)
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionInput {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(InputVisitor { inner: false })
+    }
 }
 
 #[derive(Default)]
@@ -62,26 +171,26 @@ impl Session {
         self.dek.is_some()
     }
 
-    pub fn get(&self, key: &str) -> Result<Option<Value>, SessionError> {
+    pub fn get(&self, key: &str) -> Result<Option<SessionValue>, SessionError> {
         match key {
-            SESSION_KEY => Ok(self.dek.as_ref().map(dek_value)),
-            SWEPT_KEY => Ok(self.swept.then_some(Value::Bool(true))),
+            SESSION_KEY => Ok(self.dek.as_ref().map(|d| SessionValue::Dek(DekValue::new(d)))),
+            SWEPT_KEY => Ok(self.swept.then_some(SessionValue::Flag(true))),
             _ => Err(SessionError::InvalidKey),
         }
     }
 
-    pub fn set(&mut self, key: &str, value: &Value) -> Result<(), SessionError> {
-        match key {
-            SESSION_KEY => {
-                self.dek = Some(dek_from_value(value)?);
+    pub fn set(&mut self, key: &str, value: &SessionInput) -> Result<(), SessionError> {
+        match (key, value) {
+            (SESSION_KEY, SessionInput::Dek(b64)) => {
+                self.dek = Some(decode_dek(b64)?);
                 self.generation += 1;
                 Ok(())
             }
-            SWEPT_KEY if *value == Value::Bool(true) => {
+            (SWEPT_KEY, SessionInput::Flag(true)) => {
                 self.swept = true;
                 Ok(())
             }
-            SWEPT_KEY => Err(SessionError::InvalidValue),
+            (SESSION_KEY | SWEPT_KEY, _) => Err(SessionError::InvalidValue),
             _ => Err(SessionError::InvalidKey),
         }
     }
@@ -108,40 +217,27 @@ impl Session {
     }
 }
 
-/// The "never lock" key. Phase 1 keeps it in memory only, so it does not
-/// survive a restart yet (phase 2 stores it with DPAPI).
-#[derive(Default)]
-pub struct Keep {
-    dek: Option<Dek>,
-}
-
-impl Keep {
-    pub fn get(&self) -> Option<Value> {
-        self.dek.as_ref().map(dek_value)
-    }
-
-    pub fn set(&mut self, dek_b64: &str) -> Result<(), SessionError> {
-        self.dek = Some(decode_dek(dek_b64)?);
-        Ok(())
-    }
-
-    pub fn clear(&mut self) {
-        self.dek = None;
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use serde_json::json;
 
-    const DEK: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    pub(crate) const DEK: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+
+    pub(crate) fn input(v: serde_json::Value) -> SessionInput {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn out(s: &Session, key: &str) -> serde_json::Value {
+        serde_json::to_value(s.get(key).unwrap()).unwrap()
+    }
 
     #[test]
     fn session_round_trip() {
         let mut s = Session::default();
         assert_eq!(s.get(SESSION_KEY), Ok(None));
-        s.set(SESSION_KEY, &json!({ "dek": DEK })).unwrap();
-        assert_eq!(s.get(SESSION_KEY), Ok(Some(json!({ "dek": DEK }))));
+        s.set(SESSION_KEY, &input(json!({ "dek": DEK }))).unwrap();
+        assert_eq!(out(&s, SESSION_KEY), json!({ "dek": DEK }));
         s.remove(SESSION_KEY).unwrap();
         assert_eq!(s.get(SESSION_KEY), Ok(None));
     }
@@ -153,14 +249,22 @@ mod tests {
             json!({ "dek": "AAEC" }),
             json!({ "dek": 5 }),
             json!({ "dek": DEK, "extra": 1 }),
+            json!({ "extra": 1, "dek": DEK }),
+            json!({}),
             json!("x"),
+            json!([DEK]),
+            json!(null),
             json!({ "dek": "not base64!" }),
+            json!({ "dek": { "dek": DEK } }),
+            json!(DEK),
+            json!(true),
         ] {
-            assert_eq!(s.set(SESSION_KEY, &bad), Err(SessionError::InvalidValue), "{bad}");
+            assert_eq!(s.set(SESSION_KEY, &input(bad.clone())), Err(SessionError::InvalidValue), "{bad}");
         }
-        assert_eq!(s.set(SWEPT_KEY, &json!(false)), Err(SessionError::InvalidValue));
-        assert_eq!(s.set("akari.vault", &json!({})), Err(SessionError::InvalidKey));
-        assert_eq!(s.get("akari.keep"), Err(SessionError::InvalidKey));
+        assert_eq!(s.set(SWEPT_KEY, &input(json!(false))), Err(SessionError::InvalidValue));
+        assert_eq!(s.set(SWEPT_KEY, &input(json!({ "dek": DEK }))), Err(SessionError::InvalidValue));
+        assert_eq!(s.set("akari.vault", &input(json!({}))), Err(SessionError::InvalidKey));
+        assert!(matches!(s.get("akari.keep"), Err(SessionError::InvalidKey)));
         assert_eq!(s.remove("other"), Err(SessionError::InvalidKey));
     }
 
@@ -168,9 +272,9 @@ mod tests {
     fn generation_moves_with_the_data_key() {
         let mut s = Session::default();
         let g0 = s.generation();
-        s.set(SWEPT_KEY, &json!(true)).unwrap();
+        s.set(SWEPT_KEY, &input(json!(true))).unwrap();
         assert_eq!(s.generation(), g0, "the swept flag is not the data key");
-        s.set(SESSION_KEY, &json!({ "dek": DEK })).unwrap();
+        s.set(SESSION_KEY, &input(json!({ "dek": DEK }))).unwrap();
         assert!(s.has_dek());
         let g1 = s.generation();
         assert!(g1 > g0);
@@ -183,20 +287,9 @@ mod tests {
     fn swept_flag() {
         let mut s = Session::default();
         assert_eq!(s.get(SWEPT_KEY), Ok(None));
-        s.set(SWEPT_KEY, &json!(true)).unwrap();
-        assert_eq!(s.get(SWEPT_KEY), Ok(Some(json!(true))));
+        s.set(SWEPT_KEY, &input(json!(true))).unwrap();
+        assert_eq!(out(&s, SWEPT_KEY), json!(true));
         s.clear();
         assert_eq!(s.get(SWEPT_KEY), Ok(None));
-    }
-
-    #[test]
-    fn keep_round_trip() {
-        let mut k = Keep::default();
-        assert_eq!(k.get(), None);
-        assert_eq!(k.set("short"), Err(SessionError::InvalidValue));
-        k.set(DEK).unwrap();
-        assert_eq!(k.get(), Some(json!({ "dek": DEK })));
-        k.clear();
-        assert_eq!(k.get(), None);
     }
 }

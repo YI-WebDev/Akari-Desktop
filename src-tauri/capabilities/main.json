@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window runs Akari's popup and the vault service. Only the app's own storage/session/alarm commands and reading the app version.",
+  "description": "The main window runs Akari's popup and the vault service. Only the app's own storage/session/alarm/clipboard/save/migration/desktop-settings commands and reading the app version. No plugin permissions.",
   "windows": ["main"],
   "permissions": [
     "core:app:allow-version",
@@ -18,6 +18,11 @@
     "allow-alarm-create",
     "allow-alarm-clear",
     "allow-clipboard-schedule-clear",
+    "allow-clipboard-copy",
+    "allow-save-file",
+    "allow-migrate-adopt",
+    "allow-desktop-settings-get",
+    "allow-desktop-settings-set",
     "allow-events-subscribe",
     "allow-open-external"
   ]

@@ -7,11 +7,24 @@
 //! The values are opaque JSON objects (ciphertext records, encrypted attachment
 //! boxes, plain settings). This crate never decrypts anything.
 //!
-//! Phase 1 ships only [`MemoryStore`]. Phase 2 adds a file-backed store with the
-//! same [`Store`] trait.
+//! - [`MemoryStore`]: memory only (tests, and phase 1).
+//! - [`FileStore`]: one JSON file per key under `%APPDATA%\Akari\`, written
+//!   atomically, with the revision in the same file (docs/ARCHITECTURE.md §6).
+//! - [`KeepFile`]: `keep.bin`, the "never lock" key wrapped with DPAPI (§6.7).
+//! - [`migrate::adopt`]: the first-run "start from a backup" (§10.1).
+//! - [`DesktopSettingsFile`]: `desktop.json`, the desktop-only settings (§6.8).
 
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+
+mod desktop;
+mod file;
+mod keep;
+pub mod migrate;
+
+pub use file::{write_atomic, FileStore};
+pub use desktop::{is_valid_shortcut, DesktopSettings, DesktopSettingsFile};
+pub use keep::KeepFile;
 
 pub const VAULT_KEY: &str = "akari.vault";
 pub const SETTINGS_KEY: &str = "akari.settings";
@@ -57,6 +70,11 @@ pub enum StoreError {
     Conflict { current: u64 },
     /// A `get` would return more than [`MAX_GET_TOTAL_BYTES`].
     ResponseTooLarge,
+    /// The file for this key exists but is not a valid envelope. It is left
+    /// on disk untouched (never deleted silently).
+    Unreadable,
+    /// The disk read or write failed.
+    Io,
 }
 
 impl StoreError {
@@ -65,6 +83,8 @@ impl StoreError {
             StoreError::InvalidKey | StoreError::InvalidValue(_) => "INVALID",
             StoreError::TooLarge | StoreError::ResponseTooLarge => "QUOTA",
             StoreError::Conflict { .. } => "CONFLICT",
+            StoreError::Unreadable => "INVALID",
+            StoreError::Io => "INTERNAL",
         }
     }
 
@@ -76,6 +96,8 @@ impl StoreError {
             StoreError::TooLarge => "value is too large".into(),
             StoreError::Conflict { current } => format!("revision mismatch (current {current})"),
             StoreError::ResponseTooLarge => "response is too large".into(),
+            StoreError::Unreadable => "stored data is unreadable".into(),
+            StoreError::Io => "could not access the storage folder".into(),
         }
     }
 }
@@ -141,7 +163,7 @@ pub trait Store: Send {
     /// Returns the values for the keys that exist. Missing keys are left out.
     fn get(&self, keys: &[String]) -> Result<Map<String, Value>, StoreError>;
     /// Returns every stored key.
-    fn keys(&self) -> Vec<String>;
+    fn keys(&self) -> Result<Vec<String>, StoreError>;
     /// Writes a value. With `expected_rev`, writes only when the stored revision
     /// equals it (0 means "the key does not exist yet"). Returns the new revision.
     fn set(&mut self, key: &str, value: Value, expected_rev: Option<u64>) -> Result<u64, StoreError>;
@@ -170,7 +192,7 @@ impl MemoryStore {
     }
 }
 
-fn check_keys(keys: &[String]) -> Result<(), StoreError> {
+pub(crate) fn check_keys(keys: &[String]) -> Result<(), StoreError> {
     keys.iter().try_for_each(|k| classify_key(k).map(|_| ()))
 }
 
@@ -194,8 +216,8 @@ impl Store for MemoryStore {
         Ok(out)
     }
 
-    fn keys(&self) -> Vec<String> {
-        self.entries.keys().cloned().collect()
+    fn keys(&self) -> Result<Vec<String>, StoreError> {
+        Ok(self.entries.keys().cloned().collect())
     }
 
     fn set(&mut self, key: &str, value: Value, expected_rev: Option<u64>) -> Result<u64, StoreError> {
@@ -295,7 +317,7 @@ mod tests {
         assert_eq!(s.set("akari.settings", json!({ "a": big }), None), Err(StoreError::TooLarge));
         let ct = "x".repeat(7 * MIB);
         assert_eq!(s.set(ATT, json!({ "v": 1, "iv": "a", "ct": ct }), None), Err(StoreError::TooLarge));
-        assert_eq!(s.keys(), Vec::<String>::new(), "nothing is written on error");
+        assert_eq!(s.keys(), Ok(Vec::<String>::new()), "nothing is written on error");
     }
 
     #[test]
@@ -327,9 +349,9 @@ mod tests {
         let mut s = MemoryStore::new();
         s.set(ATT, box_value(), None).unwrap();
         assert_eq!(s.remove(&[ATT.into(), "akari.keep".into()]), Err(StoreError::InvalidKey));
-        assert_eq!(s.keys(), vec![ATT.to_string()], "nothing is removed when one key is invalid");
+        assert_eq!(s.keys(), Ok(vec![ATT.to_string()]), "nothing is removed when one key is invalid");
         assert_eq!(s.remove(&["akari.backup".into(), ATT.into()]), Ok(()));
-        assert!(s.keys().is_empty());
+        assert!(s.keys().unwrap().is_empty());
     }
 
     #[test]
