@@ -79,7 +79,7 @@
 
 | # | 手順 | 期待する結果 |
 |---|---|---|
-| 1 | Akari を解除しておく。`cargo run -p akari-appfill --bin akari-appfill-testapp`（Win32 のテスト用アプリ）か、ログイン欄のあるほかのアプリで、ユーザー名の欄にカーソルを置き、Ctrl+Shift+F9 | 欄の下に候補が出て、前面になる（検索欄にそのまま打てる）。上にアプリ名・パス・署名者・「入力先: ユーザー名の欄…」 |
+| 1 | Akari を解除しておく。`npm run testapp`（Win32 のテスト用アプリ）か、ログイン欄のあるほかのアプリで、ユーザー名の欄にカーソルを置き、Ctrl+Shift+F9 | 欄の下に候補が出て、前面になる（検索欄にそのまま打てる）。上にアプリ名・パス・署名者・「入力先: ユーザー名の欄…」 |
 | 2 | 1 の候補で、すぐに Enter を連打する | 0.5 秒たつまで何も起きない。そのあとの Enter で入る |
 | 3 | ↓ で選んで Enter | 「入力しています…」のあと、元のアプリが前に戻り、ユーザー名とパスワードが入る。候補に結果が 2.5 秒出て消える。送信はされない |
 | 4 | パスワードの欄にカーソルを置いて、同じ操作 | パスワードだけ入る |
@@ -141,10 +141,30 @@
 
    ```powershell
    npm install
-   npm run tauri dev
+   npm run dev
    ```
 
 Git Bash から `cargo` を動かすと、Git 付属の `link` が MSVC のリンカーより先に見つかって、ビルドに失敗することがあります。そのときは PowerShell から動かしてください。
+
+### npm のコマンド
+
+| コマンド | 中身 |
+|---|---|
+| `npm run dev` | デバッグ版をビルドして起動します。保管庫は `%TEMP%\akari-dev` に別に作り、本物の `%APPDATA%\Akari` は読みません。「サインイン時の起動」も、本物の `Run` ではなく、テスト用のキー（`HKCU\Software\Akari-Desktop-Test\dev\Run`）に書きます。アプリが終わる（トレイの「終了」）まで戻りません。変更のあとは、もう一度動かします |
+| `npm run dev -- --fresh` | 同じ。ただし、先に `%TEMP%\akari-dev` を空にします（新しい保管庫から始める） |
+| `npm run dev:real` | 本物の保管庫（`%APPDATA%\Akari`）でデバッグ版を起動します。インストールした版と同じ場所です。「サインイン時の起動」も本物の `Run` に書くので、オンにすると、インストールした版の値をデバッグ版のパスで置き換えます |
+| `npm run build` | インストーラーを作ります（「配布について」） |
+| `npm run testapp` | 手の確認に使う Win32 のテスト用アプリ（ログイン欄があるだけ）を起動します |
+| `npm test` | JS のテスト |
+| `npm run test:rust` | Rust のテスト（`cargo test --workspace`） |
+| `npm run lint` | `cargo clippy`。警告があれば失敗にします |
+| `npm run check` | 上の 3 つを続けて動かします |
+| `npm run e2e`／`npm run e2e:visible` | WebView2 の E2E（「テスト」） |
+| `npm run update-akari` | Akari の版を進めます（「Akari の更新を取り込む」） |
+
+- `npm run dev` は、作業中のファイル（コミットしていないものも）で画面を組み立てます。インストーラーは、コミットしたファイルだけで組み立てます（「配布について」）。
+- `npm run dev` と `dev:real` は、ほかの Akari Desktop が動いていると止まります（2 つ目は、動いている方を前に出すだけなので）。シェルに残った `AKARI_DESKTOP_*` の切り替え（テスト用）は、アプリに渡しません。
+- `tauri dev` は使いません。`devUrl` が無いと、Tauri の CLI が `dist/` を自分の localhost のサーバーから出しますが、アプリは自分のページ（`https://tauri.localhost`）しか開かないためです。
 
 ## テスト
 
@@ -208,10 +228,12 @@ submodule を進めて、変わったファイルと見直す場所を出しま�
 インストーラーは NSIS で作ります（Tauri の標準）。
 
 ```powershell
-npm run tauri build
+npm run build
 ```
 
 - できるもの: `target\release\bundle\nsis\Akari_<版>_x64-setup.exe`。
+- 画面のファイルは、`desktop/` のうちコミットしたものだけを使います。`desktop/` にコミットしていない変更や新しいファイルがあると、ビルドはそこで止まります。コミットしてから作ってください。`.gitignore` で無視したファイルは入りません。
+- 入れた版は、本物の `%APPDATA%\Akari` を使います（`AKARI_DESKTOP_DATA_DIR` は読みません）。
 - 管理者権限は要りません。今のユーザーにだけ入れます（`installMode` は `currentUser`）。
 - インストーラーの画面は英語と日本語です。Windows の表示言語で決まります。
 - WebView2 Runtime が無い PC では、インストーラーが Microsoft の配布元から取ってきて入れます（`downloadBootstrapper`）。通信するのは、このときだけです。

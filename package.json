@@ -6,10 +6,17 @@
   "description": "Akari（灯）のデスクトップ版（Windows 11、Tauri 2）。UI は vendor/akari の extension/src をそのまま読み込む。",
   "type": "module",
   "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:real": "node scripts/dev.mjs --real-data",
+    "build": "tauri build",
     "build:frontend": "node scripts/build-frontend.mjs",
+    "testapp": "cargo run -p akari-appfill --bin akari-appfill-testapp",
     "update-akari": "node scripts/update-akari.mjs",
     "tauri": "tauri",
     "test": "node --test --test-concurrency=1 \"tests/unit/**/*.test.mjs\"",
+    "test:rust": "cargo test --workspace",
+    "lint": "cargo clippy --workspace --all-targets -- -D warnings",
+    "check": "npm test && npm run test:rust && npm run lint",
     "e2e": "node scripts/e2e.mjs",
     "e2e:visible": "node scripts/e2e.mjs --visible"
   },
