@@ -1,0 +1,21 @@
+/*
+ * Akari Desktop: layout for a resizable window. Nothing else.
+ *
+ * Rules (docs/UI-SHARING.md §7, checked by tests/unit/desktop-css.test.mjs):
+ * - Only size, grid, alignment, flex sizing, offsets and overflow properties.
+ * - No custom properties, colors, fonts, spacing, borders, shadows, motion, var().
+ * - At 680x480 the result must be identical to the extension's popup.
+ */
+
+/* The extension fixes the popup at 680x480 (popup.css: html, body and .app).
+   Follow the window instead, never smaller than the extension's frame. */
+html, body { width: 100%; height: 100%; min-width: 680px; min-height: 480px; }
+.app { width: 100%; height: 100%; }
+
+/* Two panes: the list column grows by 15% of the extra width, up to 360px;
+   the detail column takes the rest. At 680px this is 264px, as in popup.css. */
+.body { grid-template-columns: clamp(264px, calc(264px + (100% - 680px) * 0.15), 360px) minmax(0, 1fr); }
+
+/* Lock and setup screens: keep the 440px column centered on wide windows.
+   At 680px the column is 440px wide at x=120, as in the extension. */
+.gate-inner { align-self: center; width: 100%; }

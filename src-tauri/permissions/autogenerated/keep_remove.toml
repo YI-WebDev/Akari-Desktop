@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-keep-remove"
+description = "Enables the keep_remove command without any pre-configured scope."
+commands.allow = ["keep_remove"]
+
+[[permission]]
+identifier = "deny-keep-remove"
+description = "Denies the keep_remove command without any pre-configured scope."
+commands.deny = ["keep_remove"]

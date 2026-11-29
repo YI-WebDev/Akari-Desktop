@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-appfill-subscribe"
+description = "Enables the appfill_subscribe command without any pre-configured scope."
+commands.allow = ["appfill_subscribe"]
+
+[[permission]]
+identifier = "deny-appfill-subscribe"
+description = "Denies the appfill_subscribe command without any pre-configured scope."
+commands.deny = ["appfill_subscribe"]

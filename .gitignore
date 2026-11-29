@@ -1,0 +1,7 @@
+docs/
+.omc/
+node_modules/
+dist/
+target/
+src-tauri/gen/
+test-results/
