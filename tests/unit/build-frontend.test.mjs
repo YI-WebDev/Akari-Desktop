@@ -82,9 +82,21 @@ test('services.js loads only the services that work on the desktop', () => {
 test('desktop JavaScript does not use innerHTML or inline styles', () => {
   const dir = join(root, 'desktop');
   const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
+  // One exception: the candidate window gives Akari's menu its place and
+  // width, as the extension's placeMenu() does (the menu has no width of its
+  // own). Only those three properties, only in fit().
+  const fit = /\n  function fit\(node\) \{\r?\n((?:    node\.style\.\w+ = [^\n]+\r?\n)+)  \}/;
+  let excepted = 0;
   for (const file of walk(dir).filter((f) => f.endsWith('.js'))) {
-    const src = readFileSync(file, 'utf8');
+    let src = readFileSync(file, 'utf8');
     assert.ok(!/\.innerHTML\s*=|insertAdjacentHTML|outerHTML\s*=/.test(src), `${file} writes HTML`);
+    if (file === join(dir, 'picker', 'picker-view.js')) {
+      const body = fit.exec(src)?.[1] ?? '';
+      assert.deepEqual([...body.matchAll(/node\.style\.(\w+)/g)].map((m) => m[1]), ['left', 'top', 'width'], 'fit() sets the place and the width only');
+      src = src.replace(fit, '');
+      excepted += 1;
+    }
     assert.ok(!/\.style\.|style\s*:/.test(src), `${file} sets inline styles`);
   }
+  assert.equal(excepted, 1);
 });

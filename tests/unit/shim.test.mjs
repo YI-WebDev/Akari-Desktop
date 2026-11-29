@@ -1,7 +1,8 @@
 // Runs the built shim (dist/desktop/shim) and the real Akari vault-service in
 // Node, with a fake Tauri IPC that behaves like the Rust commands.
 // Covers, at the service level: create, lock, unlock, add, edit and delete
-// items, attachments, the desktop platform object and the first-run restore.
+// items, attachments, the desktop platform object, the first-run restore, and
+// the answers to Rust's requests for filling another app (appfill-service.js).
 
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,7 +28,10 @@ const backend = {
   saves: [],
   saveAnswer: true,
   desktop: { version: 1, lockOnSessionLock: true, lockOnSuspend: true, appFill: true, shortcut: null },
+  autostart: false,
   send: null,
+  /** What the page answered to Rust's appfill requests (appfill_reply). */
+  replies: [],
 };
 const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -190,14 +194,24 @@ function fakeInvoke(cmd, args = {}, options = {}) {
       for (const [k, v] of Object.entries(args.patch)) {
         if (k === 'version' && v === 1) continue;
         if (['lockOnSessionLock', 'lockOnSuspend', 'appFill'].includes(k) && typeof v === 'boolean') next[k] = v;
-        else if (k === 'shortcut' && (v === null || (typeof v === 'string' && /^(Ctrl\+)?(Shift\+)?(Alt\+)?([A-Z0-9]|F([1-9]|1[0-13-9]|2[0-4]))$/.test(v) && /Ctrl|Alt/.test(v)
-          && !/^Ctrl\+(Shift\+)?Alt\+[A-Z0-9]$/.test(v) && v !== 'Ctrl+Shift+L' && v !== 'Alt+F4'))) next[k] = v;
+        else if (k === 'shortcut' && (v === null || isValidShortcut(v))) next[k] = v;
         else throw fail('INVALID', 'invalid value: unknown or invalid setting');
       }
       backend.desktop = next;
       return { ...next, shortcutError: null };
     }
+    // autostart.rs: the Run value in the registry, nothing in desktop.json.
+    case 'autostart_get': return { enabled: backend.autostart, disabledByWindows: false };
+    case 'autostart_set':
+      if (typeof args.enabled !== 'boolean') throw fail('INVALID', 'enabled');
+      backend.autostart = args.enabled;
+      return { enabled: backend.autostart, disabledByWindows: false };
     case 'events_subscribe': return null;
+    // commands.rs appfill_reply: the relay takes it or ignores it; the page learns nothing.
+    case 'appfill_reply':
+      if (typeof args.reqId !== 'string' || typeof args.ok !== 'boolean') throw fail('INVALID', 'reply');
+      backend.replies.push(args);
+      return null;
     default: throw fail('INTERNAL', `unknown command ${cmd}`);
   }
 }
@@ -207,6 +221,8 @@ let nextCallback = 1;
 let MSG;
 let ERR;
 let chrome;
+/** The rule Rust applies to `shortcut` (the page's copy of it; contracts.test.mjs compares the two). */
+let isValidShortcut;
 
 before(async () => {
   execFileSync(process.execPath, [join(root, 'scripts', 'build-frontend.mjs'), '--allow-dirty'], { stdio: 'pipe' });
@@ -238,6 +254,7 @@ before(async () => {
   });
   chrome = globalThis.chrome;
   ({ MSG, ERR } = await import(pathToFileURL(join(dist, 'src', 'shared', 'messages.js')).href));
+  ({ isValidShortcut } = await import(pathToFileURL(join(dist, 'desktop', 'views', 'shortcut-rule.js')).href));
 });
 
 const send = (type, payload = {}) => chrome.runtime.sendMessage({ ...payload, type });
@@ -420,7 +437,7 @@ test('the desktop platform object: copy and saveFile go to Rust', async () => {
   assert.equal(p.kind, 'desktop');
   assert.ok(Object.isFrozen(p) && Object.isFrozen(p.can));
   assert.deepEqual({ ...p.can }, { autofill: false, passkeyPage: false, appFill: false, captureQr: false, startFromBackup: true });
-  assert.deepEqual([p.settingsPage.name, p.settingsPage.desc], ['デスクトップ', 'ほかのアプリへの入力・ロック・ショートカット']);
+  assert.deepEqual([p.settingsPage.name, p.settingsPage.desc], ['デスクトップ', 'ほかのアプリへの入力・ロック・起動・ショートカット']);
   assert.equal(typeof p.settingsPage.open, 'function');
   assert.equal(p.lockNote(), null);
   const setNote = globalThis.__akariDesktopShim.setLockNote;
@@ -467,10 +484,22 @@ test('desktop settings: read the defaults, patch, and reject a whole bad patch',
   const next = await ipc.desktopSettingsSet({ lockOnSuspend: false, shortcut: 'Ctrl+Shift+F9' });
   assert.equal(next.lockOnSuspend, false);
   assert.equal(next.shortcut, 'Ctrl+Shift+F9');
-  for (const bad of [{ appFill: false, unknown: 1 }, { shortcut: 'Ctrl+Shift+L' }, { shortcut: 'Ctrl+Alt+A' }, { appFill: 'no' }]) {
+  for (const bad of [{ appFill: false, unknown: 1 }, { shortcut: 'Ctrl+Shift+L' }, { shortcut: 'Ctrl+Alt+A' }, { shortcut: 'Ctrl+C' }, { appFill: 'no' }]) {
     await assert.rejects(ipc.desktopSettingsSet(bad), (e) => e.code === 'INVALID', JSON.stringify(bad));
   }
   assert.deepEqual(await ipc.desktopSettingsGet(), { ...next }, 'nothing changed by the rejected patches');
+});
+
+test('start at sign-in: off by default, switched through its own commands, not desktop.json', async () => {
+  const ipc = await import(pathToFileURL(join(dist, 'desktop', 'shim', 'ipc.js')).href);
+  assert.deepEqual(await ipc.autostartGet(), { enabled: false, disabledByWindows: false });
+  const desktopBefore = JSON.stringify(backend.desktop);
+  assert.deepEqual(await ipc.autostartSet(true), { enabled: true, disabledByWindows: false });
+  assert.deepEqual(await ipc.autostartGet(), { enabled: true, disabledByWindows: false });
+  assert.deepEqual(await ipc.autostartSet(false), { enabled: false, disabledByWindows: false });
+  await assert.rejects(ipc.autostartSet('yes'), (e) => e.code === 'INVALID');
+  assert.equal(JSON.stringify(backend.desktop), desktopBefore, 'desktop.json does not hold this setting');
+  await assert.rejects(ipc.desktopSettingsSet({ autostart: true }), (e) => e.code === 'INVALID', 'and does not accept it');
 });
 
 test('restore: a backup whose data was written by a newer Akari asks to update the app', async () => {
@@ -604,6 +633,278 @@ test('restore stops before writing when an attachment with the same id differs',
   assert.deepEqual(backend.store.get(`akari.att.${attId}`).value, { v: 1, iv: 'b3RoZXI=', ct: 'b3RoZXI=' }, 'existing file unchanged');
   backend.store = snapshot;
   assert.equal((await send(MSG.VAULT_UNLOCK, { masterPassword: PASSWORD })).ok, true);
+});
+
+// ---- filling another app: what the page answers to Rust ------------------
+
+let nextReq = 1;
+/** Sends one request the way Rust does and waits for the page's appfill_reply. */
+async function ask(request, extra = {}, { wait = 2000 } = {}) {
+  const reqId = (nextReq++).toString(16).padStart(32, '0');
+  backend.send({ type: 'appfill', reqId, request, ...extra });
+  const deadline = Date.now() + wait;
+  for (;;) {
+    const reply = backend.replies.find((r) => r.reqId === reqId);
+    if (reply || Date.now() > deadline) return reply ?? null;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+const TOTP_SECRET = 'JBSWY3DPEHPK3PXP';
+const fillIds = {};
+
+test('appfill/index lists logins only, with no secret in it', async () => {
+  for (const [name, item] of Object.entries({
+    plain: login({ title: 'Fill Plain', username: 'plain-user', password: 'plain-secret-pw', url: 'https://plain.example.com/login', note: 'plain-secret-note' }),
+    code: login({ title: '', username: 'code-user', password: 'code-secret-pw', url: 'https://code.example.org', totp: { secret: TOTP_SECRET } }),
+    bare: login({ title: 'Fill Bare', username: 'bare-user', password: '', url: '' }),
+    note: { type: 'note', title: 'Fill Note', note: 'note-secret-body', vault: 'personal' },
+    gone: login({ title: 'Fill Gone', username: 'gone-user', password: 'gone-secret-pw' }),
+  })) {
+    const res = await send(MSG.VAULT_SAVE_ITEM, { item });
+    assert.equal(res.ok, true, `${name}: ${JSON.stringify(res)}`);
+    fillIds[name] = res.data.item.id;
+  }
+  assert.equal((await send(MSG.VAULT_DELETE_ITEM, { id: fillIds.gone })).ok, true);
+
+  const reply = await ask('appfill/index');
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal(reply.data.locked, false);
+  assert.deepEqual(Object.keys(reply.data.ui).sort(), ['language', 'theme']);
+  const byId = new Map(reply.data.items.map((it) => [it.id, it]));
+  assert.ok(byId.has(fillIds.plain) && byId.has(fillIds.code) && byId.has(fillIds.bare));
+  assert.equal(byId.has(fillIds.note), false, 'not a login');
+  assert.equal(byId.has(fillIds.gone), false, 'in the trash');
+
+  const KEYS = ['apps', 'hasPassword', 'hasTotp', 'host', 'hue', 'id', 'lastUsedAt', 'title', 'updatedAt', 'username', 'vault'];
+  for (const it of reply.data.items) assert.deepEqual(Object.keys(it).sort(), KEYS, 'exactly the fields of APP-FILL.md 9.7');
+  assert.deepEqual(
+    { ...byId.get(fillIds.plain), hue: 0, updatedAt: 0 },
+    { id: fillIds.plain, title: 'Fill Plain', username: 'plain-user', host: 'plain.example.com', hue: 0, hasPassword: true, hasTotp: false, vault: 'personal', apps: [], lastUsedAt: null, updatedAt: 0 },
+  );
+  const code = byId.get(fillIds.code);
+  assert.equal(code.title, 'code.example.org', 'an empty title shows the host, like the extension');
+  assert.equal(code.hasTotp, true);
+  assert.equal(byId.get(fillIds.bare).hasPassword, false);
+
+  const text = JSON.stringify(reply);
+  for (const secret of ['plain-secret-pw', 'code-secret-pw', 'plain-secret-note', 'note-secret-body', 'gone-secret-pw', 'first-pass', 'second-pass', TOTP_SECRET]) {
+    assert.ok(!text.includes(secret), `the index must not contain ${secret}`);
+  }
+});
+
+test('appfill/secret returns the asked value and nothing else, and counts as activity', async () => {
+  // The auto-lock is re-armed at most every 30 seconds; look 31 seconds ahead.
+  const realNow = Date.now;
+  const callsBefore = backend.calls.length;
+  Date.now = () => realNow() + 31000;
+  let loginReply;
+  try {
+    loginReply = await ask('appfill/secret', { itemId: fillIds.plain, kind: 'login' });
+  } finally {
+    Date.now = realNow;
+  }
+  assert.deepEqual(loginReply, { reqId: loginReply.reqId, ok: true, data: { username: 'plain-user', password: 'plain-secret-pw' }, error: null });
+  assert.ok(backend.calls.slice(callsBefore).includes('alarm_create'), 'touchActivity re-armed the auto-lock');
+
+  const { generateTotp } = await import(pathToFileURL(join(dist, 'src', 'lib', 'totp.js')).href);
+  const stored = (await send(MSG.VAULT_GET_ALL)).data.items.find((i) => i.id === fillIds.code);
+  const expected = new Set([await generateTotp(stored.totp), await generateTotp(stored.totp, Date.now() - 30000)]);
+  const codeReply = await ask('appfill/secret', { itemId: fillIds.code, kind: 'totp' });
+  assert.equal(codeReply.ok, true, JSON.stringify(codeReply));
+  assert.deepEqual(Object.keys(codeReply.data), ['code'], 'the code only: no password, no authenticator secret');
+  assert.match(codeReply.data.code, /^[0-9]{6}$/);
+  assert.ok(expected.has(codeReply.data.code), 'the code Akari itself would show');
+  assert.ok(!JSON.stringify(codeReply).includes(TOTP_SECRET));
+
+  // A login with an empty password: empty strings, not missing keys.
+  assert.deepEqual((await ask('appfill/secret', { itemId: fillIds.bare, kind: 'login' })).data, { username: 'bare-user', password: '' });
+});
+
+test('appfill/secret answers a bad request with an error code and no value', async () => {
+  const cases = [
+    [{ itemId: fillIds.plain, kind: 'totp' }, ERR.NOT_FOUND],
+    [{ itemId: fillIds.note, kind: 'login' }, ERR.NOT_FOUND],
+    [{ itemId: fillIds.gone, kind: 'login' }, ERR.NOT_FOUND],
+    [{ itemId: 'no-such-item', kind: 'login' }, ERR.NOT_FOUND],
+    [{ itemId: fillIds.plain, kind: 'password' }, ERR.INVALID],
+    [{ itemId: fillIds.plain }, ERR.INVALID],
+    [{ kind: 'login' }, ERR.INVALID],
+  ];
+  for (const [extra, code] of cases) {
+    const reply = await ask('appfill/secret', extra);
+    assert.deepEqual(reply, { reqId: reply.reqId, ok: false, data: null, error: code }, JSON.stringify(extra));
+  }
+});
+
+test('appfill/used sets lastUsedAt and leaves updatedAt alone', async () => {
+  const item = async () => (await send(MSG.VAULT_GET_ALL)).data.items.find((i) => i.id === fillIds.plain);
+  const before = await item();
+  assert.ok(!before.lastUsedAt);
+  const reply = await ask('appfill/used', { itemId: fillIds.plain });
+  assert.deepEqual(reply, { reqId: reply.reqId, ok: true, data: {}, error: null });
+  const after = await item();
+  assert.ok(after.lastUsedAt >= before.updatedAt, 'used now');
+  assert.equal(after.updatedAt, before.updatedAt, 'using a login is not an edit');
+  assert.equal(after.password, 'plain-secret-pw');
+  assert.equal((await ask('appfill/index')).data.items.find((i) => i.id === fillIds.plain).lastUsedAt, after.lastUsedAt);
+  assert.equal((await ask('appfill/used', { itemId: fillIds.note })).error, ERR.NOT_FOUND, 'logins only');
+});
+
+test('appfill/link saves through vault/linkApp, so Akari cleans the app and drops the title', async () => {
+  const first = await ask('appfill/link', { itemId: fillIds.plain, app: { exe: 'Example.EXE', signer: '  Example Corp  ', title: 'Window title - document.txt' } });
+  assert.deepEqual(first, { reqId: first.reqId, ok: true, data: { added: true }, error: null });
+  const stored = (await send(MSG.VAULT_GET_ALL)).data.items.find((i) => i.id === fillIds.plain);
+  assert.deepEqual(stored.apps, [{ exe: 'example.exe', signer: 'Example Corp', title: null }], 'cleanApp ran, and the title is never taken from the window');
+  const again = await ask('appfill/link', { itemId: fillIds.plain, app: { exe: 'example.exe', signer: 'Example Corp', title: null } });
+  assert.deepEqual(again.data, { added: false }, 'the same app is not added twice');
+  assert.deepEqual((await ask('appfill/index')).data.items.find((i) => i.id === fillIds.plain).apps, stored.apps);
+  // What cleanApp refuses is refused here too, with the code only.
+  for (const app of [{ exe: 'C:\\Windows\\notepad.exe', signer: null }, { exe: '', signer: null }, { signer: 'x' }, null]) {
+    const bad = await ask('appfill/link', { itemId: fillIds.plain, app });
+    assert.deepEqual(bad, { reqId: bad.reqId, ok: false, data: null, error: ERR.INVALID }, JSON.stringify(app));
+  }
+  assert.equal((await ask('appfill/link', { itemId: fillIds.note, app: { exe: 'example.exe', signer: null } })).ok, false, 'logins only');
+});
+
+test('only the four appfill requests are answered, and none is on the message router', async () => {
+  const { REQUESTS } = await import(pathToFileURL(join(dist, 'desktop', 'shim', 'appfill-service.js')).href);
+  assert.deepEqual([...REQUESTS], ['appfill/index', 'appfill/secret', 'appfill/used', 'appfill/link']);
+  const before = backend.replies.length;
+  for (const request of ['appfill/export', 'appfill/unlink', MSG.VAULT_GET_ALL, 'toString', '__proto__', '', undefined]) {
+    assert.equal(await ask(request, { itemId: fillIds.plain, kind: 'login' }, { wait: 60 }), null, String(request));
+  }
+  // A request with no id cannot be answered either.
+  backend.send({ type: 'appfill', request: 'appfill/index' });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(backend.replies.length, before, 'no reply at all for anything off the list');
+  // The popup UI talks through chrome.runtime.sendMessage: it cannot reach these.
+  for (const type of REQUESTS) {
+    await assert.rejects(send(type, { itemId: fillIds.plain, kind: 'login' }), /No handler/, type);
+  }
+});
+
+test('a locked vault answers the index with no rows and everything else with LOCKED', async () => {
+  assert.equal((await send(MSG.VAULT_LOCK)).ok, true);
+  const index = await ask('appfill/index');
+  assert.equal(index.ok, true);
+  assert.equal(index.data.locked, true);
+  assert.deepEqual(index.data.items, []);
+  assert.deepEqual(Object.keys(index.data.ui).sort(), ['language', 'theme'], 'the language and theme are not secret');
+  for (const [request, extra] of [
+    ['appfill/secret', { itemId: fillIds.plain, kind: 'login' }],
+    ['appfill/secret', { itemId: fillIds.code, kind: 'totp' }],
+    ['appfill/used', { itemId: fillIds.plain }],
+    ['appfill/link', { itemId: fillIds.plain, app: { exe: 'other.exe', signer: null } }],
+  ]) {
+    const reply = await ask(request, extra);
+    assert.deepEqual(reply, { reqId: reply.reqId, ok: false, data: null, error: ERR.LOCKED }, request);
+  }
+  assert.equal((await send(MSG.VAULT_UNLOCK, { masterPassword: PASSWORD })).ok, true);
+  const item = (await send(MSG.VAULT_GET_ALL)).data.items.find((i) => i.id === fillIds.plain);
+  assert.equal(item.apps.length, 1, 'nothing was linked while locked');
+});
+
+test('the lock note from Rust reaches the lock screen hook and is cleared again', async () => {
+  const p = globalThis.__akariPlatform;
+  backend.send({ type: 'lockNote', text: 'Example に入力するには、ロックを解除してください' });
+  assert.equal(p.lockNote(), 'Example に入力するには、ロックを解除してください');
+  backend.send({ type: 'lockNote', text: null });
+  assert.equal(p.lockNote(), null);
+  backend.send({ type: 'lockNote', text: { not: 'text' } });
+  assert.equal(p.lockNote(), null);
+});
+
+test('a note Akari drew itself at start is taken off the lock screen when it is cleared', async () => {
+  // The usual path: main is created for the shortcut, events_subscribe hands the
+  // note over, and lock.js draws it as the lock screen's line.
+  const { adoptStartNote, showLockNote } = await import(pathToFileURL(join(dist, 'desktop', 'shim', 'appfill-service.js')).href);
+  let note = null;
+  const shim = { setLockNote: (v) => { note = v; } };
+  const platform = { lockNote: () => note };
+  const classes = (...names) => ({ contains: (c) => names.includes(c) });
+  const gate = { classList: classes('on'), dataset: { mode: 'lock' } };
+  const line = { classList: classes(), textContent: '' };
+  globalThis.document.getElementById = (id) => ({ gate, lockStatus: line })[id] ?? null;
+  try {
+    adoptStartNote(shim, platform, 'Example に入力するには、ロックを解除してください');
+    line.textContent = platform.lockNote(); // what lock.js draws
+    showLockNote(shim, platform, null); // the wait ended (time-out)
+    assert.equal(platform.lockNote(), null);
+    assert.equal(line.textContent, '', 'the note does not stay on the lock screen');
+
+    // Akari already replaced the line (a wrong password): left alone.
+    adoptStartNote(shim, platform, 'Example に入力するには、ロックを解除してください');
+    line.textContent = 'パスワードが違います';
+    showLockNote(shim, platform, null);
+    assert.equal(line.textContent, 'パスワードが違います');
+
+    // The note arrives while the line shows an error: not drawn then. The user types,
+    // lock.js clears the error and draws lockHint(), which is now the note. When the
+    // wait ends, the note goes.
+    line.classList = classes('err');
+    line.textContent = 'パスワードが違います';
+    showLockNote(shim, platform, 'Slack に入力するには、ロックを解除してください');
+    assert.equal(line.textContent, 'パスワードが違います', 'an error line is not overwritten');
+    line.classList = classes();
+    line.textContent = platform.lockNote(); // lock.js, on the next keystroke
+    showLockNote(shim, platform, null);
+    assert.equal(line.textContent, '', 'the note does not stay after the wait ended');
+
+    // The same when the note came while the lock screen was not up yet.
+    gate.classList = classes();
+    showLockNote(shim, platform, 'Slack に入力するには、ロックを解除してください');
+    gate.classList = classes('on');
+    line.textContent = platform.lockNote(); // lock.js draws the lock screen
+    showLockNote(shim, platform, null);
+    assert.equal(line.textContent, '');
+  } finally {
+    delete globalThis.document.getElementById;
+    showLockNote(shim, platform, null);
+  }
+});
+
+test('a lock screen that is already on screen shows the note, and gets its hint back', () => {
+  // Akari's lock.js writes the hint into #lockStatus when the gate opens; stand-ins for the two elements it uses.
+  const classes = (...names) => ({ contains: (c) => names.includes(c) });
+  const gate = { classList: classes('on'), dataset: { mode: 'lock' } };
+  const line = { classList: classes(), textContent: '15 分操作しないと自動でロックします' };
+  globalThis.document.getElementById = (id) => ({ gate, lockStatus: line })[id] ?? null;
+  try {
+    backend.send({ type: 'lockNote', text: 'Example に入力するには、ロックを解除してください' });
+    assert.equal(line.textContent, 'Example に入力するには、ロックを解除してください');
+    backend.send({ type: 'lockNote', text: 'Other に入力するには、ロックを解除してください' });
+    assert.equal(line.textContent, 'Other に入力するには、ロックを解除してください', 'a newer note replaces the older one');
+    backend.send({ type: 'lockNote', text: null });
+    assert.equal(line.textContent, '15 分操作しないと自動でロックします', 'the hint that was there comes back');
+
+    // An error line (a wrong password) is Akari's to redraw; it is left alone.
+    line.classList = classes('err');
+    line.textContent = 'パスワードが違います';
+    backend.send({ type: 'lockNote', text: 'Example に入力するには、ロックを解除してください' });
+    assert.equal(line.textContent, 'パスワードが違います');
+    assert.equal(globalThis.__akariPlatform.lockNote(), 'Example に入力するには、ロックを解除してください', 'the next redraw by Akari shows it');
+    backend.send({ type: 'lockNote', text: null });
+    assert.equal(line.textContent, 'パスワードが違います');
+
+    // Not the lock screen (the main view, or the setup screen): nothing is written.
+    line.classList = classes();
+    gate.classList = classes();
+    line.textContent = '';
+    backend.send({ type: 'lockNote', text: 'Example に入力するには、ロックを解除してください' });
+    assert.equal(line.textContent, '');
+    backend.send({ type: 'lockNote', text: null });
+    // Akari replaced the line itself while the note was up: its text is not overwritten.
+    gate.classList = classes('on');
+    line.textContent = 'hint';
+    backend.send({ type: 'lockNote', text: 'Example に入力するには、ロックを解除してください' });
+    line.textContent = 'Akari wrote something else';
+    backend.send({ type: 'lockNote', text: null });
+    assert.equal(line.textContent, 'Akari wrote something else');
+  } finally {
+    delete globalThis.document.getElementById;
+    backend.send({ type: 'lockNote', text: null });
+  }
 });
 
 // Keep this test last: it sends every message type (some change settings or lock).

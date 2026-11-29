@@ -63,6 +63,12 @@ impl Alarms {
         existed
     }
 
+    /// Wakes the timer thread so it checks the deadlines now (after the PC
+    /// resumed from sleep; §8.8). Without it, the next check is up to 10 s away.
+    pub fn poke(&self) {
+        self.inner.changed.notify_all();
+    }
+
     /// Removes and returns the alarms whose deadline has passed.
     pub fn take_due(&self, now: SystemTime) -> Vec<String> {
         let mut map = self.deadlines();

@@ -100,11 +100,22 @@ fn bool_of(v: &Value) -> Result<bool, StoreError> {
     v.as_bool().ok_or(StoreError::InvalidValue("setting must be a boolean"))
 }
 
+/// The shortcut used when `shortcut` is `null` (docs/APP-FILL.md §12.2).
+pub const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+F9";
+
 /// Shortcut rule (docs/APP-FILL.md §12.1, §12.4), in one canonical spelling:
-/// modifiers in the order Ctrl, Shift, Alt, each at most once, at least Ctrl
-/// or Alt; then one key: A-Z, 0-9, F1-F11 or F13-F24. Not allowed: the
-/// extension's Ctrl+Shift+L, Ctrl+Alt+letter/digit (AltGr on many layouts),
-/// and OS combinations such as Alt+F4.
+/// modifiers in the order Ctrl, Shift, Alt, each at most once, then one key.
+///
+/// The key is registered system-wide, so a combination that Windows or
+/// nearly every app already uses would be taken away from them everywhere:
+///
+/// - A function key (F1-F11, F13-F24; F12 is reserved for debuggers) needs
+///   Ctrl or Alt. F4 is only allowed with Ctrl and Alt together: Alt+F4
+///   closes windows and Ctrl+F4 closes documents, with or without Shift.
+/// - A letter or a digit needs Shift plus exactly one of Ctrl and Alt. One
+///   modifier alone is Ctrl+C, Ctrl+V, Ctrl+1 ... or a menu key (Alt+F);
+///   Ctrl+Alt is AltGr on many layouts and would stop characters being typed.
+/// - Ctrl+Shift+L is the extension's own shortcut.
 pub fn is_valid_shortcut(s: &str) -> bool {
     if s.len() > MAX_SHORTCUT_LEN {
         return false;
@@ -129,17 +140,21 @@ pub fn is_valid_shortcut(s: &str) -> bool {
         .strip_prefix('F')
         .and_then(|n| if n.starts_with('0') { None } else { n.parse::<u8>().ok() })
         .is_some_and(|n| (1..=11).contains(&n) || (13..=24).contains(&n));
-    if !is_char && !is_fkey {
+    if is_char {
+        // Shift plus exactly one of Ctrl and Alt.
+        if !shift || ctrl == alt {
+            return false;
+        }
+        if ctrl && *key == "L" {
+            return false; // The extension's own shortcut.
+        }
+        return true;
+    }
+    if !is_fkey {
         return false;
     }
-    if ctrl && alt && is_char {
-        return false; // AltGr on many layouts.
-    }
-    if ctrl && shift && !alt && *key == "L" {
-        return false; // The extension's own shortcut.
-    }
-    if alt && !ctrl && !shift && *key == "F4" {
-        return false; // Closes windows.
+    if *key == "F4" && !(ctrl && alt) {
+        return false; // Closes windows (Alt) and documents (Ctrl).
     }
     true
 }
@@ -273,15 +288,34 @@ mod tests {
 
     #[test]
     fn shortcut_rules() {
-        for ok in ["Ctrl+Shift+F9", "Ctrl+Shift+F10", "Ctrl+F1", "Alt+F13", "Ctrl+Shift+A", "Shift+Alt+K", "Ctrl+Shift+Alt+F24", "Ctrl+9"] {
+        assert!(is_valid_shortcut(DEFAULT_SHORTCUT));
+        for ok in [
+            "Ctrl+Shift+F9", "Ctrl+Shift+F10", "Ctrl+F1", "Alt+F13", "Shift+Alt+F6", "Ctrl+Alt+F9", "Ctrl+Shift+Alt+F24", "Ctrl+Alt+F4",
+            "Ctrl+Shift+A", "Ctrl+Shift+9", "Shift+Alt+K", "Shift+Alt+0", "Ctrl+F11", "Ctrl+F24",
+        ] {
             assert!(is_valid_shortcut(ok), "{ok}");
         }
         for bad in [
-            "", "F9", "Shift+F9", "Ctrl+Shift+L", "Ctrl+Alt+A", "Ctrl+Alt+5", "Alt+F4", "Ctrl+F12", "Ctrl+F25", "Ctrl+F0",
-            "Ctrl+F01", "Shift+Ctrl+F9", "Ctrl+Ctrl+F9", "Ctrl+a", "Ctrl+Space", "Ctrl+;", "Win+F9", "Ctrl+Shift+", "Ctrl++",
-            "ctrl+F9", "Ctrl+Shift+F9+F10",
+            "", "F9", "Shift+F9", "Ctrl+F12", "Ctrl+F25", "Ctrl+F0", "Ctrl+F01", "Shift+Ctrl+F9", "Ctrl+Ctrl+F9", "Ctrl+a", "Ctrl+Space",
+            "Ctrl+;", "Win+F9", "Ctrl+Shift+", "Ctrl++", "ctrl+F9", "Ctrl+Shift+F9+F10", "Ctrl+Shift+Alt+F24+",
+            // The extension's own key.
+            "Ctrl+Shift+L",
+            // One modifier with a letter or a digit: copy, paste, tabs, menus (finding N-8).
+            "Ctrl+C", "Ctrl+V", "Ctrl+A", "Ctrl+9", "Alt+F", "Alt+D", "Alt+1",
+            // AltGr on many layouts, with or without Shift.
+            "Ctrl+Alt+A", "Ctrl+Alt+5", "Ctrl+Shift+Alt+A", "Ctrl+Shift+Alt+7",
+            // Close the window, close the document.
+            "Alt+F4", "Shift+Alt+F4", "Ctrl+F4", "Ctrl+Shift+F4",
         ] {
             assert!(!is_valid_shortcut(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_stored_shortcut_that_is_no_longer_allowed_reads_as_the_default() {
+        // Written by a version whose rule let Ctrl+digit through (finding N-8).
+        let dir = TempDir::new("desk-old-key");
+        fs::write(dir.0.join(DESKTOP_FILE_NAME), br#"{"rev":1,"value":{"version":1,"shortcut":"Ctrl+9"}}"#).unwrap();
+        assert_eq!(DesktopSettingsFile::new(&dir.0).get().unwrap().shortcut, None);
     }
 }

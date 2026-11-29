@@ -8,6 +8,10 @@
 // Japanese button labels below work on an English Windows too (finding C-3).
 // The test needs no other Akari Desktop running (single instance).
 //
+// Closing the window only hides it (the app lives in the tray), so the app is
+// ended with the tray's "Quit", sent through the debug-only hook (harness.mjs).
+// The tray and the lifecycle of the window have their own file: resident.test.mjs.
+//
 // Quiet by default (run through scripts/e2e.mjs): the debug build reads
 // AKARI_DESKTOP_E2E_QUIET and opens its window off-screen, unfocused and
 // without a taskbar button; window actions never activate it. The F5 test
@@ -20,14 +24,14 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+import { basename, join } from 'node:path';
+import {
+  VISIBLE, appEnv, appWindow as windowAction, build, connectCDP, exe, findPage, killTree, ps, removeTestRunKey, root, seedSettings,
+  sleep, testRunKey, trayHook, waitForExit,
+} from './harness.mjs';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const exe = join(root, 'target', 'debug', 'akari-desktop.exe');
 const PORT = 9300 + Math.floor(Math.random() * 500);
 const MASTER = 'phase one e2e master password';
 
@@ -35,20 +39,20 @@ const work = mkdtempSync(join(tmpdir(), 'akari-e2e-'));
 const dataDir = join(work, 'data');
 const restoreDir = join(work, 'data-restore');
 const userData = join(work, 'webview');
+// Start at sign-in is not used here, but nothing may ever reach the real Run key.
+const runId = `e2e-main-${process.pid}`;
 
 let app;
+/** Every app process started here, so none is left behind when a test fails. */
+const started = [];
 let browser;
 let page;
 const problems = [];
 
-const VISIBLE = process.env.AKARI_E2E_VISIBLE === '1';
 let savedClipboard = null;
 
-const ps = (cmd) => execFileSync('powershell', ['-NoProfile', '-Command', cmd], { encoding: 'utf8' }).trim();
-/** Minimize, restore, resize, close or (visible mode) bring the app window forward. */
-const appWindow = (action, ...args) => execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-  join(root, 'tests', 'e2e', 'app-window.ps1'), '-ProcessId', String(app.pid), '-Action', action, ...args], { encoding: 'utf8' }).trim();
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Minimize, restore, resize or (visible mode) bring the app window forward. */
+const appWindow = (action, ...args) => windowAction(app.pid, action, ...args);
 const send = (msg) => page.evaluate((m) => chrome.runtime.sendMessage(m), msg);
 /** The vault is still unlocked (an earlier step must not have locked it). */
 async function assertUnlocked(where) {
@@ -57,50 +61,15 @@ async function assertUnlocked(where) {
 }
 const invoke = (cmd, args) => page.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [cmd, args]);
 
-/** settings.json in the store's envelope, so Akari starts in Japanese. */
-function seedSettings(dir) {
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ rev: 1, value: { language: 'ja' } }));
-}
-
-async function connect() {
-  const deadline = Date.now() + 60000;
-  let last;
-  while (Date.now() < deadline) {
-    try {
-      return await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
-    } catch (e) {
-      last = e;
-      await sleep(500);
-    }
-  }
-  throw last;
-}
-
-const env = (dir) => {
-  const e = {
-    ...process.env,
-    // Off-screen windows count as occluded; keep the page running as if visible.
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`
-      + (VISIBLE ? '' : ' --disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding'),
-    WEBVIEW2_USER_DATA_FOLDER: userData,
-    AKARI_DESKTOP_DATA_DIR: dir,
-  };
-  // Not passed at all in visible mode (also drop one inherited from the shell).
-  delete e.AKARI_DESKTOP_E2E_QUIET;
-  if (!VISIBLE) e.AKARI_DESKTOP_E2E_QUIET = '1';
-  return e;
-};
+const env = (dir) => appEnv({ port: PORT, userData, dataDir: dir, runKey: testRunKey(runId) });
 
 async function launch(dir, pathPart = '/src/popup/popup.html') {
+  // A test that failed may have left its app running; a new one would only hand over to it.
+  killTree(app);
   app = spawn(exe, [], { env: env(dir), stdio: 'ignore' });
-  browser = await connect();
-  page = null;
-  const deadline = Date.now() + 30000;
-  while (!page && Date.now() < deadline) {
-    page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().includes(pathPart));
-    if (!page) await sleep(250);
-  }
+  started.push(app);
+  browser = await connectCDP(PORT);
+  page = await findPage(browser, pathPart);
   assert.ok(page, `the page ${pathPart} is open in the main window`);
 
   // Log.enable / Runtime.enable replay what the page logged before we attached,
@@ -120,32 +89,15 @@ async function launch(dir, pathPart = '/src/popup/popup.html') {
   await cdp.send('Runtime.enable');
 }
 
-function waitForExit(child, ms) {
-  return new Promise((resolveExit) => {
-    if (child.exitCode !== null) return resolveExit(child.exitCode);
-    const timer = setTimeout(() => resolveExit(null), ms);
-    child.once('exit', (code) => { clearTimeout(timer); resolveExit(code); });
-  });
-}
-
-/** Closes the window like a user does (WM_CLOSE), so the app exits normally. */
-async function closeGracefully() {
+/** Ends the app like a user does: "Quit" in the tray menu. The app exits normally. */
+async function quitGracefully(dir) {
   try { await browser?.close(); } catch { }
-  assert.equal(appWindow('close'), 'ok', 'found the window to close');
-  const code = await waitForExit(app, 15000);
-  assert.notEqual(code, null, 'the app exited after its window was closed');
-}
-
-function kill() {
-  if (app?.pid && app.exitCode === null) {
-    try { execFileSync('taskkill', ['/PID', String(app.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { }
-  }
+  assert.equal(await trayHook(env(dir), 'quit'), 0, 'the running app took the request');
+  assert.equal(await waitForExit(app, 15000), 0, 'the app exited after "Quit"');
 }
 
 before(async () => {
-  if (process.platform !== 'win32') throw new Error('WebView2 E2E runs on Windows only');
-  execFileSync(process.execPath, [join(root, 'scripts', 'build-frontend.mjs'), '--allow-dirty'], { stdio: 'inherit' });
-  execFileSync('cargo', ['build', '-p', 'akari-desktop'], { cwd: root, stdio: 'inherit' });
+  build();
   // Text only: an image or files on the clipboard cannot be put back.
   try { savedClipboard = ps('Get-Clipboard -Raw'); } catch { savedClipboard = null; }
   seedSettings(dataDir);
@@ -154,7 +106,8 @@ before(async () => {
 
 after(async () => {
   try { await browser?.close(); } catch { }
-  kill();
+  for (const child of started) killTree(child);
+  removeTestRunKey(runId);
   if (savedClipboard) {
     try {
       execFileSync('powershell', ['-NoProfile', '-Command', 'Set-Clipboard -Value $env:AKARI_E2E_CLIPBOARD'],
@@ -419,8 +372,8 @@ test('"never lock" and the window size survive a restart (keep.bin, window state
   const before = await page.evaluate(() => [innerWidth, innerHeight]);
   assert.notDeepEqual(before, [960, 640]);
 
-  await closeGracefully();
-  assert.ok(existsSync(join(dataDir, 'window-state.json')), 'window state saved on close');
+  await quitGracefully(dataDir);
+  assert.ok(existsSync(join(dataDir, 'window-state.json')), 'window state saved on quit');
   await launch(dataDir);
   await page.waitForSelector('#app[data-phase="main"] .row', { timeout: 30000 });
   assert.match(await page.locator('.row').first().textContent(), /Kept/, 'opened without the master password');
@@ -450,8 +403,9 @@ test('desktop wording (Akari U2) and the Desktop page in the settings sheet (U1 
   await row.click();
   await page.waitForSelector('#hostPage .set-group', { timeout: 15000 });
   assert.equal(await page.locator('#setTitle').textContent(), 'デスクトップ');
-  assert.equal(await page.locator('#hostPage .set-group').count(), 3);
-  assert.equal(await page.locator('#hostPage .kbd').textContent(), '未設定');
+  assert.equal(await page.locator('#hostPage .set-group').count(), 4);
+  assert.equal(await page.locator('#hostPage .kbd').textContent(), 'Ctrl+Shift+F9', 'the default key; the test registers none (AKARI_DESKTOP_SHORTCUT=off)');
+  assert.equal(await page.locator('#hostPage input.field').count(), 1, 'the field that takes a new key');
   const fill = page.locator('#hostPage .chips').first();
   assert.equal(await fill.locator('[aria-checked="true"]').textContent(), 'オン');
   await fill.locator('button', { hasText: 'オフ' }).click();
@@ -495,7 +449,7 @@ test('first run: start from an Akari backup through the setup screen', async () 
   const { json } = (await send({ type: 'vault/export' })).data;
   const backupFile = join(work, 'akari-backup.json');
   writeFileSync(backupFile, json);
-  await closeGracefully();
+  await quitGracefully(dataDir);
 
   seedSettings(restoreDir);
   await launch(restoreDir);

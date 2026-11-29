@@ -1,216 +1,223 @@
-// Akari Desktop (phase 2): one window running Akari's popup unchanged.
-// Storage is on disk under %APPDATA%\Akari\ (akari-store); the session and
-// the auto-lock timer stay in Rust memory.
+// Akari Desktop (phase 4, resident core): a tray app whose `main` window runs
+// Akari's popup unchanged. Storage is on disk under %APPDATA%\Akari\
+// (akari-store); the session and the timers stay in Rust memory, so the
+// window can be hidden, destroyed and created again (docs/ARCHITECTURE.md §8).
+//
+// This file only wires the parts together:
+//   startup.rs        checks before any WebView exists, native message boxes
+//   lifecycle.rs      the one owner of `main` (create / show / hide / destroy, lock, quit)
+//   window.rs         how `main` is built and restricted
+//   tray.rs           Open / Lock / Quit
+//   session_watch.rs  Windows lock, sleep, sign-out
+//   autostart.rs      start at sign-in
+//   shortcut.rs       the global shortcut that starts filling another app
+//   appfill.rs        the coordinator thread: shortcut -> candidates -> vault -> fill
+//   picker.rs         the candidate window
+//   relay.rs          asking the vault in `main`
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alarms;
+mod appfill;
+mod appfill_commands;
+mod autostart;
 mod clipboard;
 mod commands;
+mod lang;
+mod lifecycle;
+mod picker;
+mod relay;
 mod session;
+mod session_watch;
+mod shortcut;
+mod startup;
+mod testenv;
+mod tray;
+mod window;
 
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::thread::ThreadId;
+use std::time::{Duration, Instant};
 
+use akari_appfill::PICKER_LABEL;
 use akari_store::{DesktopSettingsFile, FileStore, KeepFile};
-use commands::{AppState, MAIN_LABEL};
+use appfill::{AppFill, MainPage, Msg};
+use commands::{AppState, VaultEvent, MAIN_LABEL};
+use lang::Problem;
+use lifecycle::{Destroyed, MainSeen, Op};
 use serde_json::json;
-use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_opener::OpenerExt;
-use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+use session_watch::{Reaction, SystemEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
-/// How long the page gets to finish an auto-lock before Rust locks by itself.
-const LOCK_CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// The app's own pages: https://tauri.localhost/... (useHttpsScheme: true).
-/// Compare scheme and host exactly; never by prefix (cf. GHSA-7gmj-67g7-phm9).
-fn is_app_url(url: &Url) -> bool {
-    url.scheme() == "https" && url.host_str() == Some("tauri.localhost") && url.port().is_none()
-}
-
-/// WebView2 settings that Tauri does not expose (docs/ARCHITECTURE.md §17.7):
-/// no password saving or general autofill, and no browser shortcuts such as
-/// F5 / Ctrl+R (reload), Ctrl+P (print) or Ctrl+F (find). Akari's own keyboard
-/// shortcuts are handled by the page and keep working.
-#[cfg(windows)]
-fn harden_webview2(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    window.with_webview(|webview| {
-        use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Settings3, ICoreWebView2Settings4};
-        use windows::core::Interface;
-        // SAFETY: COM calls on the WebView2 objects owned by this window, on its thread.
-        unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else { return };
-            let Ok(settings) = core.Settings() else { return };
-            let _ = settings.SetIsZoomControlEnabled(false);
-            if let Ok(s3) = settings.cast::<ICoreWebView2Settings3>() {
-                let _ = s3.SetAreBrowserAcceleratorKeysEnabled(false);
-            }
-            if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
-                let _ = s4.SetIsPasswordAutosaveEnabled(false);
-                let _ = s4.SetIsGeneralAutofillEnabled(false);
-            }
-        }
-    })
-}
-
-#[cfg(not(windows))]
-fn harden_webview2(_window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    Ok(())
-}
+/// Tauri's main thread, so the shortcut's handler can say (in quiet tests)
+/// which thread it was called on (finding T-1).
+pub static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
 /// The folder name under %APPDATA% (FOLDERID_RoamingAppData). Fixed; not
 /// derived from the app identifier (docs/ARCHITECTURE.md §6.1).
 const DATA_FOLDER: &str = "Akari";
 
-/// Size, position and maximized only. Not VISIBLE: a window hidden at exit
-/// would otherwise start hidden (§8.5).
-fn window_state_flags() -> StateFlags {
-    StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED
-}
-
-/// Debug builds only: tests point the data folder (and the window-state file)
-/// at a temporary folder. Release builds ignore the variable.
-fn test_data_dir() -> Option<PathBuf> {
-    if cfg!(debug_assertions) {
-        std::env::var_os("AKARI_DESKTOP_DATA_DIR").map(PathBuf::from).filter(|p| p.is_absolute())
-    } else {
-        None
-    }
-}
-
-/// Debug builds only: the E2E tests run without disturbing the person at the
-/// PC. The window opens off-screen, is not focused, has no taskbar button, and
-/// a second launch does not take the focus. Release builds ignore the variable.
-fn e2e_quiet() -> bool {
-    // Only "1": an empty value still counts as set when a parent passes it on.
-    cfg!(debug_assertions) && std::env::var_os("AKARI_DESKTOP_E2E_QUIET").is_some_and(|v| v == "1")
-}
-
-/// Far outside any monitor, but not (-32000, -32000), which Windows uses for
-/// minimized windows.
-const E2E_QUIET_POSITION: (f64, f64) = (-20000.0, -20000.0);
-
-/// E2E quiet mode: move the hidden window off-screen, then show it with
-/// SW_SHOWNOACTIVATE so it never comes to the front.
-#[cfg(windows)]
-fn show_quietly(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
-    window.set_position(tauri::PhysicalPosition::new(E2E_QUIET_POSITION.0 as i32, E2E_QUIET_POSITION.1 as i32))?;
-    let hwnd = window.hwnd()?;
-    // SAFETY: the window's own handle, on the thread that owns it (setup runs on the main thread).
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn show_quietly(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    window.set_position(tauri::PhysicalPosition::new(E2E_QUIET_POSITION.0 as i32, E2E_QUIET_POSITION.1 as i32))?;
-    window.show()
-}
+/// How long saving the window state may take when Windows is signing out.
+const SIGN_OUT_SAVE_WAIT: Duration = Duration::from_secs(1);
 
 fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
-    match test_data_dir() {
+    match testenv::data_dir() {
         Some(dir) => Ok(dir),
         None => Ok(app.path().data_dir()?.join(DATA_FOLDER)),
     }
 }
 
-/// A second launch: bring the existing window forward (unless it was started
-/// minimized at sign-in).
-fn show_main(app: &AppHandle, args: &[String]) {
-    if args.iter().any(|a| a == "--minimized") {
+fn is_minimized_start(args: &[String]) -> bool {
+    args.iter().any(|a| a == autostart::MINIMIZED_ARG)
+}
+
+/// A second launch: open the window of the running app (creating it if it
+/// was destroyed), unless it was the start at sign-in (`--minimized`; §8.4).
+/// Runs inside the plugin's window procedure, so it only queues the work.
+fn second_launch(app: &AppHandle, args: &[String]) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    if let Some(hook) = testenv::hook(args) {
+        state.tell(match hook {
+            testenv::Hook::Open => Op::Open,
+            testenv::Hook::Lock => Op::Lock,
+            testenv::Hook::Quit => Op::Quit,
+            testenv::Hook::Peek => Op::Peek,
+            // Like the plugin's handler, this runs on the main thread.
+            testenv::Hook::Shortcut => return shortcut::pressed_in_test(app, testenv::hook_window(args)),
+            testenv::Hook::Relay => {
+                if let Some(fill) = app.try_state::<Arc<AppFill>>() {
+                    fill.send(Msg::Probe);
+                }
+                return;
+            }
+        });
         return;
     }
-    if let Some(main) = app.get_webview_window(MAIN_LABEL) {
-        let _ = main.unminimize();
-        let _ = main.show();
-        if !e2e_quiet() {
-            let _ = main.set_focus();
-        }
+    if !is_minimized_start(args) {
+        state.tell(Op::Open);
     }
 }
 
+/// Timers in Rust. Clipboard: clear here. Auto-lock: tell the page and let
+/// the lifecycle worker see that it locks; with no page, lock in Rust.
+fn start_timers(app: &AppHandle) {
+    let handle = app.clone();
+    app.state::<AppState>().alarms.spawn(move |name| {
+        let state = handle.state::<AppState>();
+        if name == clipboard::CLIPBOARD_ALARM {
+            state.clear_clipboard();
+            return;
+        }
+        let generation = state.session_generation();
+        if state.notify(json!({ "type": "alarm", "name": name })) {
+            // A sent message is not proof that the page locked (it may be
+            // reloading, or its lock may have failed). The worker checks.
+            state.tell(Op::AwaitPageLock { generation, sent: Instant::now() });
+        } else {
+            state.force_lock_blocking();
+            state.tell(Op::ForcedLock);
+        }
+    });
+}
+
+/// Windows lock, sleep, resume and sign-out (§8.8, §8.9). For a lock, Rust
+/// locks first, on the spot, and only then has the window replaced: the page
+/// is not asked, because the PC may be asleep before it answers (finding T-6).
+fn start_session_watch(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = session_watch::spawn(move |event| {
+        let state = handle.state::<AppState>();
+        if event == SystemEvent::Suspend {
+            // A ticket for filling another app does not survive sleep,
+            // whatever the lock settings say (docs/APP-FILL.md §2.4).
+            handle.state::<Arc<AppFill>>().sleeping();
+        }
+        match session_watch::react(event, state.lock_policy()) {
+            Reaction::Lock => {
+                state.force_lock_blocking();
+                state.tell(Op::ForcedLock);
+            }
+            Reaction::RecheckTimers => state.alarms.poke(),
+            Reaction::SignOut => {
+                // The key and our clipboard value first; they need nobody else.
+                state.wipe_on_exit();
+                window::save_window_state(&handle, SIGN_OUT_SAVE_WAIT);
+            }
+            Reaction::Nothing => {}
+        }
+    });
+}
+
+/// Everything that has to be up before the first window. An error here ends
+/// the app with a message box (never silently).
+fn start(app: &mut tauri::App) -> Result<(), Problem> {
+    let handle = app.handle().clone();
+    let args: Vec<String> = std::env::args().collect();
+    if testenv::has_hook_arg(&args) {
+        // Debug builds only: the argument is for an app that is already
+        // running. There is none, so do not leave a new one behind.
+        std::process::exit(startup::EXIT_STARTUP);
+    }
+
+    let dir = data_dir(&handle).map_err(|_| Problem::DataFolder)?;
+    let store = FileStore::open(&dir).map_err(|_| Problem::DataFolder)?;
+    app.manage(AppState::new(Box::new(store), KeepFile::new(&dir), DesktopSettingsFile::new(&dir)));
+    let state = app.state::<AppState>();
+
+    let lock_on = tray::lock_enabled(state.has_session_key(), state.has_keep_file());
+    app.manage(tray::build(&handle, state.lang(), lock_on).map_err(|_| Problem::Startup)?);
+
+    let destroyed = Arc::new(Destroyed::default());
+    app.manage(Arc::clone(&destroyed));
+    let seen = Arc::new(MainSeen::default());
+    app.manage(Arc::clone(&seen));
+    state.set_lifecycle(lifecycle::spawn(handle.clone(), destroyed, seen).map_err(|_| Problem::Startup)?);
+
+    // Filling another app. Managed before any window exists: the commands of
+    // both windows take it as state.
+    let (fill, queue) = AppFill::new(Arc::new(MainPage { app: handle.clone() }));
+    app.manage(Arc::clone(&fill));
+    let watcher = Arc::clone(&fill);
+    state.set_watch(Box::new(move |event| match event {
+        VaultEvent::Locked => watcher.vault_locked(),
+        VaultEvent::Unlocked => watcher.send(Msg::Unlocked),
+    }));
+    appfill::spawn(handle.clone(), Arc::clone(&fill), queue).map_err(|_| Problem::Startup)?;
+    // Registers the shortcut, on the coordinator thread (not this one).
+    fill.send(Msg::Settings);
+
+    start_timers(&handle);
+    start_session_watch(&handle);
+
+    // Started at sign-in: stay in the tray with no window and no WebView.
+    if !is_minimized_start(&args) {
+        state.tell(Op::Open);
+    }
+    Ok(())
+}
+
 fn main() {
-    let mut window_state = tauri_plugin_window_state::Builder::new().with_state_flags(window_state_flags());
-    if let Some(dir) = test_data_dir() {
+    startup::check_or_exit();
+    let _ = MAIN_THREAD.set(std::thread::current().id());
+
+    // The candidate window is placed anew every time; its place is not kept.
+    let mut window_state =
+        tauri_plugin_window_state::Builder::new().with_state_flags(window::window_state_flags()).with_denylist(&[PICKER_LABEL]);
+    if let Some(dir) = testenv::data_dir() {
         window_state = window_state.with_filename(dir.join("window-state.json").to_string_lossy());
     }
-    tauri::Builder::default()
+    let built = tauri::Builder::default()
         // First, as the plugin requires (§8.4).
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| show_main(app, &args)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| second_launch(app, &args)))
         .plugin(window_state.build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        // Rust only: no window gets a permission for the plugin's own commands.
+        .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(shortcut::on_event).build())
         .setup(|app| {
-            let dir = data_dir(app.handle())?;
-            let store = FileStore::open(&dir)?;
-            app.manage(AppState::new(Box::new(store), KeepFile::new(&dir), DesktopSettingsFile::new(&dir)));
-
-            // Timers in Rust. Clipboard: clear here. Auto-lock: tell the page;
-            // if no page is listening, lock in Rust.
-            let handle = app.handle().clone();
-            app.state::<AppState>().alarms.spawn(move |name| {
-                let state = handle.state::<AppState>();
-                if name == clipboard::CLIPBOARD_ALARM {
-                    state.clear_clipboard();
-                    return;
-                }
-                let generation = state.session_generation();
-                if !state.notify(json!({ "type": "alarm", "name": name })) {
-                    state.force_lock();
-                    return;
-                }
-                // A sent message is not proof that the page locked (it may be
-                // reloading, or its lock may have failed). Check in Rust.
-                let handle = handle.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(LOCK_CONFIRM_WAIT);
-                    let state = handle.state::<AppState>();
-                    if state.lock_still_pending(generation) {
-                        state.force_lock();
-                        // Reloading drops the decrypted data the page still holds.
-                        if let Some(main) = handle.get_webview_window(MAIN_LABEL) {
-                            let _ = main.reload();
-                        }
-                    }
-                });
-            });
-
-            let config = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|w| w.label == MAIN_LABEL)
-                .cloned()
-                .expect("tauri.conf.json has no main window");
-            let opener = app.handle().clone();
-            let mut builder = WebviewWindowBuilder::from_config(app.handle(), &config)?;
-            if e2e_quiet() {
-                // Created hidden; moved off-screen and shown without activation below
-                // (a position given here is not honoured for the first show).
-                builder = builder.visible(false).focused(false).skip_taskbar(true);
-            }
-            let main = builder
-                // Do not let Chromium remember what is typed into Akari's fields.
-                .general_autofill_enabled(false)
-                .zoom_hotkeys_enabled(false)
-                // Stay on our own pages.
-                .on_navigation(|url| is_app_url(url))
-                // Links that open a new window go to the default browser if they are http(s).
-                .on_new_window(move |url, _features| {
-                    if let Ok(url) = commands::validate_external_url(url.as_str()) {
-                        let _ = opener.opener().open_url(url.as_str(), None::<&str>);
-                    }
-                    NewWindowResponse::Deny
-                })
-                // Files are saved through save_file and the native dialog; never as downloads.
-                .on_download(|_webview, _event| false)
-                .build()?;
-            harden_webview2(&main)?;
-            if e2e_quiet() {
-                show_quietly(&main)?;
+            if let Err(problem) = start(app) {
+                let lang = app.try_state::<AppState>().map_or_else(lang::system, |s| s.lang());
+                startup::fatal(lang, problem);
             }
             Ok(())
         })
@@ -233,27 +240,75 @@ fn main() {
             commands::migrate_adopt,
             commands::desktop_settings_get,
             commands::desktop_settings_set,
+            commands::autostart_get,
+            commands::autostart_set,
             commands::events_subscribe,
             commands::open_external,
+            appfill_commands::appfill_view,
+            appfill_commands::appfill_subscribe,
+            appfill_commands::appfill_choose,
+            appfill_commands::appfill_copy,
+            appfill_commands::appfill_cancel,
+            appfill_commands::appfill_layout,
+            appfill_commands::appfill_drag,
+            appfill_commands::appfill_reply,
         ])
         .on_window_event(|window, event| {
-            // Closing the window ends the app for now (the tray comes in phase 4).
-            // Save the window state here too, not only at exit (§8.5).
-            if window.label() == MAIN_LABEL && matches!(event, WindowEvent::CloseRequested { .. }) {
-                let _ = window.app_handle().save_window_state(window_state_flags());
-            }
-        })
-        .build(tauri::generate_context!())
-        .expect("error while building Akari")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
-                // A pending clipboard clear runs now (§8.3), and the data key
-                // never outlives the process (P-3). keep.bin stays.
-                if let Some(state) = app.try_state::<AppState>() {
-                    state.wipe_on_exit();
+            // Close = hide (§8.2). Only "Quit" in the tray ends the app.
+            if window.label() == MAIN_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    if let Some(state) = window.try_state::<AppState>() {
+                        state.tell(Op::Hide);
+                    }
+                    // Closing the lock screen ends a ticket that waits for the unlock.
+                    if let Some(fill) = window.try_state::<Arc<AppFill>>() {
+                        fill.send(Msg::MainClosed);
+                    }
+                }
+            } else if window.label() == PICKER_LABEL {
+                // Every focus change goes to the coordinator thread, which
+                // decides from the real foreground window (finding T-5).
+                if let Some(fill) = window.try_state::<Arc<AppFill>>() {
+                    match event {
+                        WindowEvent::Focused(_) => fill.send(Msg::PickerFocus),
+                        // Moved (or dragged) to a monitor with another scale:
+                        // the clip region is in physical pixels and is redone.
+                        WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => fill.send(Msg::PickerRescaled),
+                        _ => {}
+                    }
                 }
             }
-        });
+        })
+        .build(tauri::generate_context!());
+    let app = match built {
+        Ok(app) => app,
+        Err(_) => startup::fatal(lang::system(), Problem::Startup),
+    };
+    app.run(|app, event| match event {
+        // The last window is gone (destroyed while locked and hidden): stay
+        // in the tray. `app.exit(0)` from "Quit" has a code and goes through.
+        RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == MAIN_LABEL => {
+            if let Some(destroyed) = app.try_state::<Arc<Destroyed>>() {
+                destroyed.note();
+            }
+        }
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == PICKER_LABEL => {
+            if let Some(fill) = app.try_state::<Arc<AppFill>>() {
+                fill.picker_gone.note();
+                fill.send(Msg::PickerGone);
+            }
+        }
+        RunEvent::Exit => {
+            // A pending clipboard clear runs now (§8.3), and the data key
+            // never outlives the process (P-3). keep.bin stays.
+            if let Some(state) = app.try_state::<AppState>() {
+                state.wipe_on_exit();
+            }
+        }
+        _ => {}
+    });
 }
 
 #[cfg(test)]
@@ -261,13 +316,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_our_own_origin_is_an_app_url() {
-        let ok = |s: &str| is_app_url(&Url::parse(s).unwrap());
-        assert!(ok("https://tauri.localhost/src/popup/popup.html"));
-        assert!(!ok("http://tauri.localhost/src/popup/popup.html"));
-        assert!(!ok("https://tauri.localhost.evil.com/"));
-        assert!(!ok("https://tauri.localhost:8443/"));
-        assert!(!ok("https://evil.com/tauri.localhost"));
-        assert!(!ok("https://app.tauri.localhost/"));
+    fn a_start_at_sign_in_is_recognised_by_its_argument() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_minimized_start(&args(&["Akari.exe", "--minimized"])));
+        assert!(!is_minimized_start(&args(&["Akari.exe"])));
+        assert!(!is_minimized_start(&args(&["Akari.exe", "--minimised"])));
+        // The Run value written by autostart.rs starts the app this way.
+        let line = autostart::command_line("C:\\Akari\\Akari.exe").unwrap();
+        assert!(line.ends_with(&format!(" {}", autostart::MINIMIZED_ARG)));
     }
 }

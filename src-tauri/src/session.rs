@@ -24,6 +24,8 @@ pub type Dek = Zeroizing<[u8; 32]>;
 pub enum SessionError {
     InvalidKey,
     InvalidValue,
+    /// Rust locked the vault and is about to replace the page (see [`Session::block`]).
+    Blocked,
 }
 
 /// Decodes a base64 data key (Akari writes `btoa` output: standard alphabet, padded).
@@ -160,6 +162,10 @@ pub struct Session {
     /// Bumped whenever the data key is set or removed, so Rust can tell
     /// whether the page reacted to an auto-lock (docs/ARCHITECTURE.md §4.4).
     generation: u64,
+    /// Set while Rust has locked the vault itself and the page that may still
+    /// hold the old key has not been destroyed yet. Nothing can be stored
+    /// until then, so a slow or stuck page cannot undo the lock.
+    blocked: bool,
 }
 
 impl Session {
@@ -171,6 +177,19 @@ impl Session {
         self.dek.is_some()
     }
 
+    pub fn is_blocked(&self) -> bool {
+        self.blocked
+    }
+
+    /// Refuses every `set` until [`Self::unblock`].
+    pub fn block(&mut self) {
+        self.blocked = true;
+    }
+
+    pub fn unblock(&mut self) {
+        self.blocked = false;
+    }
+
     pub fn get(&self, key: &str) -> Result<Option<SessionValue>, SessionError> {
         match key {
             SESSION_KEY => Ok(self.dek.as_ref().map(|d| SessionValue::Dek(DekValue::new(d)))),
@@ -180,6 +199,9 @@ impl Session {
     }
 
     pub fn set(&mut self, key: &str, value: &SessionInput) -> Result<(), SessionError> {
+        if self.blocked {
+            return Err(SessionError::Blocked);
+        }
         match (key, value) {
             (SESSION_KEY, SessionInput::Dek(b64)) => {
                 self.dek = Some(decode_dek(b64)?);
@@ -281,6 +303,21 @@ pub(crate) mod tests {
         s.remove(SESSION_KEY).unwrap();
         assert!(!s.has_dek());
         assert!(s.generation() > g1);
+    }
+
+    #[test]
+    fn nothing_is_stored_while_blocked() {
+        let mut s = Session::default();
+        s.set(SESSION_KEY, &input(json!({ "dek": DEK }))).unwrap();
+        s.block();
+        s.clear();
+        assert_eq!(s.set(SESSION_KEY, &input(json!({ "dek": DEK }))), Err(SessionError::Blocked));
+        assert_eq!(s.set(SWEPT_KEY, &input(json!(true))), Err(SessionError::Blocked));
+        assert!(!s.has_dek());
+        assert_eq!(s.remove(SESSION_KEY), Ok(()), "removing is always allowed");
+        s.unblock();
+        s.set(SESSION_KEY, &input(json!({ "dek": DEK }))).unwrap();
+        assert!(s.has_dek());
     }
 
     #[test]

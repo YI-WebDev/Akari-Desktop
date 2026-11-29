@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-appfill-drag"
+description = "Enables the appfill_drag command without any pre-configured scope."
+commands.allow = ["appfill_drag"]
+
+[[permission]]
+identifier = "deny-appfill-drag"
+description = "Denies the appfill_drag command without any pre-configured scope."
+commands.deny = ["appfill_drag"]

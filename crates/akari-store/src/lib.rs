@@ -23,7 +23,7 @@ mod keep;
 pub mod migrate;
 
 pub use file::{write_atomic, FileStore};
-pub use desktop::{is_valid_shortcut, DesktopSettings, DesktopSettingsFile};
+pub use desktop::{is_valid_shortcut, DesktopSettings, DesktopSettingsFile, DEFAULT_SHORTCUT};
 pub use keep::KeepFile;
 
 pub const VAULT_KEY: &str = "akari.vault";

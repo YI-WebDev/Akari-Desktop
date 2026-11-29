@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "crates/akari-store"]
+members = ["src-tauri", "crates/akari-store", "crates/akari-appfill"]
 resolver = "2"
 
 [workspace.package]

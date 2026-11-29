@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window runs Akari's popup and the vault service. Only the app's own storage/session/alarm/clipboard/save/migration/desktop-settings commands and reading the app version. No plugin permissions.",
+  "description": "The main window runs Akari's popup and the vault service. Only the app's own storage/session/alarm/clipboard/save/migration/desktop-settings commands, answering Rust's requests for filling another app (appfill_reply), and reading the app version. No plugin permissions.",
   "windows": ["main"],
   "permissions": [
     "core:app:allow-version",
@@ -23,7 +23,10 @@
     "allow-migrate-adopt",
     "allow-desktop-settings-get",
     "allow-desktop-settings-set",
+    "allow-autostart-get",
+    "allow-autostart-set",
     "allow-events-subscribe",
-    "allow-open-external"
+    "allow-open-external",
+    "allow-appfill-reply"
   ]
 }

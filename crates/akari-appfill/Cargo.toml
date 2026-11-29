@@ -1,0 +1,58 @@
+[package]
+name = "akari-appfill"
+version = "0.1.0"
+description = "Filling a login into another Windows app for Akari Desktop: the decision logic (no Windows types) and the Windows layer behind traits (UI Automation, process facts, signer). Never sends keystrokes, never reads field values except to verify a user name it just set."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# Seams the integration tests need so they never touch the real foreground
+# window or keyboard focus (docs/APP-FILL.md §13.3). The app must not enable it.
+test-seams = []
+
+[dependencies]
+zeroize = "1"
+serde = { version = "1", features = ["derive"] }
+# Ticket ids (128 bits from the OS). Same version the workspace already has.
+getrandom = "0.3.4"
+
+[target.'cfg(windows)'.dependencies]
+# Same version Tauri already uses (no second copy).
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Security_Cryptography_Catalog",
+  # Only for the types behind WTHelperProvDataFromStateData.
+  "Win32_Security_Cryptography_Sip",
+  "Win32_Security_WinTrust",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Ole",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_StationsAndDesktops",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+# Turns the test seams on for this crate's own tests only.
+akari-appfill = { path = ".", features = ["test-seams"] }
+serde_json = "1"
+sha2 = "0.10.9"
+
+# The Win32 test app (docs/APP-FILL.md §13.2). A bin target so the integration
+# tests get its path from Cargo; it is not part of the library and is not
+# bundled by Tauri.
+[[bin]]
+name = "akari-appfill-testapp"
+path = "tests/apps/win32_login/main.rs"
+test = false
+doc = false

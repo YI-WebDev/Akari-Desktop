@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "picker",
+  "description": "The candidate window for filling another app. Only its own seven commands: read the view (no secrets), subscribe to 'look again', choose, copy, cancel, report the menu's size, and move the window while the mouse button is down. No storage, session, clipboard or settings command, no core permission and no plugin permission: the page needs nothing but invoke.",
+  "windows": ["picker"],
+  "permissions": [
+    "allow-appfill-view",
+    "allow-appfill-subscribe",
+    "allow-appfill-choose",
+    "allow-appfill-copy",
+    "allow-appfill-cancel",
+    "allow-appfill-layout",
+    "allow-appfill-drag"
+  ]
+}

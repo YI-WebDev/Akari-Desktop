@@ -259,8 +259,8 @@
   // Settings page row (Akari reads name and desc when it shows them, after the
   // UI language is set on <html lang>). The page itself is settings-page.js.
   const SETTINGS_ROW = {
-    ja: { name: 'デスクトップ', desc: 'ほかのアプリへの入力・ロック・ショートカット' },
-    en: { name: 'Desktop', desc: 'Filling other apps, locking, shortcut' },
+    ja: { name: 'デスクトップ', desc: 'ほかのアプリへの入力・ロック・起動・ショートカット' },
+    en: { name: 'Desktop', desc: 'Filling other apps, locking, startup, shortcut' },
   };
   const rowText = () => SETTINGS_ROW[document.documentElement?.lang === 'en' ? 'en' : 'ja'];
 
@@ -279,7 +279,9 @@
     can: Object.freeze({
       autofill: false,
       passkeyPage: false,
-      appFill: false, // Phase 4.
+      // Filling works (the shortcut), but nothing in Akari's own screens is
+      // switched on by it yet: "link this app" is not offered.
+      appFill: false,
       captureQr: false,
       startFromBackup: true,
     }),

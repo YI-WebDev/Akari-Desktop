@@ -51,12 +51,27 @@ export const saveFile = (name, bytes) =>
 export const desktopSettingsGet = () => call('desktop_settings_get');
 export const desktopSettingsSet = (patch) => call('desktop_settings_set', { patch });
 
+/**
+ * Start at sign-in (ARCHITECTURE.md §8.6). The state is this user's `Run`
+ * value in the registry, nothing else. Both resolve
+ * `{ enabled, disabledByWindows }`.
+ */
+export const autostartGet = () => call('autostart_get');
+export const autostartSet = (enabled) => call('autostart_set', { enabled });
+
 /** First-run migration: stores a backup's record and attachment boxes unchanged (§10.1). */
 export const migrateAdopt = (record, attachments) => call('migrate_adopt', { record, attachments });
 
 export const openExternal = (url) => call('open_external', { url });
 
-/** Receives `{ type: 'alarm', name }` and `{ type: 'lock' }` from Rust. */
+/** Answers a request Rust made for filling another app (appfill-service.js). */
+export const appfillReply = (reqId, ok, data, error) => call('appfill_reply', { reqId, ok, data, error });
+
+/**
+ * Receives events from Rust: `{ type: 'alarm', name }`, `{ type: 'lock' }`,
+ * `{ type: 'appfill', reqId, request, ... }` and `{ type: 'lockNote', text }`.
+ * Resolves the note for the lock screen that is about to be drawn, or null.
+ */
 export function subscribe(onEvent) {
   const channel = new Channel();
   channel.onmessage = onEvent;
