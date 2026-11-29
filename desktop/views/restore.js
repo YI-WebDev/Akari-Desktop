@@ -7,7 +7,7 @@
 // - One submit handler for the button and Enter, guarded by a single flag.
 // - After a failure it asks vault/status again before allowing a retry.
 
-import { h, clear } from '../../src/popup/views/dom.js';
+import { h, clear, svgEl } from '../../src/popup/views/dom.js';
 import { logLine, setBusy } from '../../src/popup/views/io.js';
 import { resolveLocale } from '../../src/shared/i18n.js';
 import { MSG } from '../../src/shared/messages.js';
@@ -23,6 +23,8 @@ const TEXT = {
     sub: 'Akari のバックアップから始める',
     file: 'バックアップのファイル',
     fileNote: 'Akari の「バックアップ」で書き出した .json を選んでください。中身はそのまま、このパソコンに保存します。',
+    pick: 'ファイルを選ぶ…',
+    fileSub: '.json · Akari で書き出したバックアップ',
     pw: 'そのバックアップのマスターパスワード',
     go: '始める',
     cancel: 'やめる（新しく作る）',
@@ -49,6 +51,8 @@ const TEXT = {
     sub: 'Start from an Akari backup',
     file: 'Backup file',
     fileNote: 'Choose the .json file you saved with Backup in Akari. It is stored on this PC as it is.',
+    pick: 'Choose a file…',
+    fileSub: '.json · A backup saved from Akari',
     pw: 'Master password of that backup',
     go: 'Start',
     cancel: 'Cancel (create a new vault)',
@@ -83,6 +87,8 @@ let checked = false;
 const els = {
   form: $('restoreForm'),
   file: $('restoreFile'),
+  drop: $('fileDrop'),
+  name: $('fileName'),
   pw: $('restorePw'),
   go: $('restoreGo'),
   cancel: $('restoreCancel'),
@@ -100,6 +106,20 @@ function setInputs(on) {
   els.file.disabled = !on;
   els.pw.disabled = !on;
   els.go.disabled = !on;
+}
+
+/** Shows the chosen file's name in the slot, or the prompt when there is none. */
+function showFile() {
+  const file = els.file.files?.[0];
+  els.name.textContent = file ? file.name : say('pick');
+  els.drop.classList.toggle('has-file', !!file);
+}
+
+// The same arrow as Akari's import sheet.
+function upIcon() {
+  const svg = svgEl('svg', { width: 18, height: 18, viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+  svg.append(svgEl('path', { d: 'M12 16V4M7 9l5-5 5 5' }), svgEl('path', { d: 'M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3' }));
+  return svg;
 }
 
 const toPopup = () => location.replace(POPUP);
@@ -122,6 +142,8 @@ async function applyLanguage() {
   $('restoreSub').textContent = say('sub');
   $('fileLabel').textContent = say('file');
   $('fileNote').textContent = say('fileNote');
+  $('fileSub').textContent = say('fileSub');
+  showFile();
   $('pwLabel').textContent = say('pw');
   clear(els.go);
   els.go.append(say('go'), h('span', { 'aria-hidden': 'true' }, '⏎'));
@@ -236,6 +258,8 @@ function onCaps(e) {
   els.caps.textContent = on ? say('caps') : '';
 }
 
+$('fileIco').append(upIcon());
+els.file.addEventListener('change', showFile);
 els.form.addEventListener('submit', onSubmit);
 els.cancel.addEventListener('click', () => { if (!running) toPopup(); });
 els.pw.addEventListener('keydown', onCaps);

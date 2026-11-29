@@ -91,4 +91,16 @@ submodule を進めて、変わったファイルと見直す場所を出しま�
 
 ## 配布について
 
+インストーラーは NSIS で作ります（Tauri の標準）。
+
+```powershell
+npm run tauri build
+```
+
+- できるもの: `target\release\bundle\nsis\Akari_<版>_x64-setup.exe`。
+- 管理者権限は要りません。今のユーザーにだけ入れます（`installMode` は `currentUser`）。
+- インストーラーの画面は英語と日本語です。Windows の表示言語で決まります。
+- WebView2 Runtime が無い PC では、インストーラーが Microsoft の配布元から取ってきて入れます（`downloadBootstrapper`）。通信するのは、このときだけです。
+- 初めてビルドするときは、Tauri が NSIS 本体を GitHub（tauri-apps）から取ってきます。
+
 署名のないインストーラーを開くと、Windows SmartScreen の警告が出ます。

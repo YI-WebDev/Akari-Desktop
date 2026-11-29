@@ -28,7 +28,15 @@
       <form id="restoreForm" class="gate-form" novalidate>
         <label id="fileLabel" class="gate-label" for="restoreFile"></label>
         <p id="fileNote" class="gate-note"></p>
-        <div class="gate-field"><input id="restoreFile" type="file" accept=".json,application/json" disabled></div>
+        <!-- The same file slot as Akari's import sheet (popup/views/import.js, .drop). -->
+        <label id="fileDrop" class="drop">
+          <input id="restoreFile" type="file" accept=".json,application/json" aria-describedby="fileSub" disabled>
+          <span id="fileIco" class="drop-ico" aria-hidden="true"></span>
+          <span class="drop-text">
+            <span class="drop-main"><span class="ps" aria-hidden="true">$ </span><span id="fileName" class="drop-name"></span></span>
+            <span id="fileSub" class="drop-sub"></span>
+          </span>
+        </label>
         <label id="pwLabel" class="gate-label" for="restorePw"></label>
         <div class="gate-row">
           <div class="gate-field"><input id="restorePw" type="password" autocomplete="current-password" disabled></div>

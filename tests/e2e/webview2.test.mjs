@@ -22,7 +22,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
@@ -506,7 +506,17 @@ test('first run: start from an Akari backup through the setup screen', async () 
   await page.waitForURL(/\/desktop\/views\/restore\.html$/, { timeout: 15000 });
   await page.waitForSelector('#restoreGo:not([disabled])', { timeout: 15000 });
 
+  // The file slot is Akari's own .drop part: a prompt first, then the file's name.
+  assert.equal(await page.textContent('#fileName'), 'ファイルを選ぶ…');
+  const slot = await page.evaluate(() => {
+    const drop = document.getElementById('fileDrop');
+    const input = document.getElementById('restoreFile');
+    return { hasFile: drop.classList.contains('has-file'), opacity: getComputedStyle(input).opacity, icon: !!drop.querySelector('.drop-ico svg') };
+  });
+  assert.deepEqual(slot, { hasFile: false, opacity: '0', icon: true }, 'the native file button is not shown');
   await page.setInputFiles('#restoreFile', backupFile);
+  assert.equal(await page.textContent('#fileName'), basename(backupFile), 'the slot shows the chosen file');
+  assert.equal(await page.evaluate(() => document.getElementById('fileDrop').classList.contains('has-file')), true);
   await page.fill('#restorePw', 'wrong password');
   await page.press('#restorePw', 'Enter');
   await page.waitForSelector('#restoreStatus.err', { timeout: 30000 });
