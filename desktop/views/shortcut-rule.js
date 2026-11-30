@@ -5,6 +5,8 @@
 // the same list of keys through both.
 
 export const DEFAULT_SHORTCUT = 'Ctrl+Shift+F9';
+/** The quick search's key when `searchShortcut` is null (DEFAULT_SEARCH_SHORTCUT in desktop.rs). */
+export const DEFAULT_SEARCH_SHORTCUT = 'Ctrl+Shift+F8';
 
 const SHAPE = /^(Ctrl\+)?(Shift\+)?(Alt\+)?([A-Z0-9]|F[1-9][0-9]?)$/;
 

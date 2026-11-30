@@ -10,8 +10,8 @@
 //   tray.rs           Open / Lock / Quit
 //   session_watch.rs  Windows lock, sleep, sign-out
 //   autostart.rs      start at sign-in
-//   shortcut.rs       the global shortcut that starts filling another app
-//   appfill.rs        the coordinator thread: shortcut -> candidates -> vault -> fill
+//   shortcut.rs       the global shortcuts: filling another app, the quick search
+//   appfill.rs        the coordinator thread: shortcut -> candidates -> vault -> fill (or copy)
 //   picker.rs         the candidate window
 //   relay.rs          asking the vault in `main`
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -84,6 +84,7 @@ fn second_launch(app: &AppHandle, args: &[String]) {
             testenv::Hook::Peek => Op::Peek,
             // Like the plugin's handler, this runs on the main thread.
             testenv::Hook::Shortcut => return shortcut::pressed_in_test(app, testenv::hook_window(args)),
+            testenv::Hook::Search => return shortcut::search_pressed_in_test(app),
             testenv::Hook::Relay => {
                 if let Some(fill) = app.try_state::<Arc<AppFill>>() {
                     fill.send(Msg::Probe);

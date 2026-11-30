@@ -712,13 +712,15 @@ pub async fn save_file<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, reque
     Ok(SaveResult { saved: true })
 }
 
-/// `desktop.json` values plus `shortcutError`: why the saved shortcut is not
-/// registered (`IN_USE` or `FAILED`), or `null` when it is, or when "fill
-/// other apps" is off.
-fn desktop_settings_value(settings: &akari_store::DesktopSettings, shortcut_error: Option<&str>) -> Value {
+/// `desktop.json` values plus `shortcutError` and `searchShortcutError`: why
+/// a saved shortcut is not registered (`IN_USE`, `FAILED`, or for the search
+/// key `SAME`), or `null` when it is, or when its feature is off.
+fn desktop_settings_value(settings: &akari_store::DesktopSettings, shortcut_error: Option<&str>, search_error: Option<&str>) -> Value {
+    let code = |error: Option<&str>| error.map_or(Value::Null, |code| Value::String(code.to_owned()));
     let mut v = settings.to_value();
     if let Some(obj) = v.as_object_mut() {
-        obj.insert("shortcutError".into(), shortcut_error.map_or(Value::Null, |code| Value::String(code.to_owned())));
+        obj.insert("shortcutError".into(), code(shortcut_error));
+        obj.insert("searchShortcutError".into(), code(search_error));
     }
     v
 }
@@ -732,15 +734,17 @@ pub async fn desktop_settings_get<R: Runtime>(
 ) -> CmdResult<Value> {
     require_main(&webview)?;
     let settings = lock(&state.desktop).get()?;
-    Ok(desktop_settings_value(&settings, fill.shortcuts.error()))
+    Ok(desktop_settings_value(&settings, fill.shortcuts.error(), fill.search_shortcuts.error()))
 }
 
-/// Applies `patch`. Any unknown key or bad value rejects the whole patch.
+/// Applies `patch`. Any unknown key or bad value rejects the whole patch, and
+/// so does a change that would give both shortcuts the same key
+/// (`SHORTCUT_SAME`).
 ///
 /// A new shortcut is registered before it is saved: if Windows refuses it,
-/// nothing is saved and the key that worked before stays (docs/APP-FILL.md
-/// §12.3). Switching "fill other apps" on with a key that cannot be
-/// registered is saved all the same; the page shows `shortcutError`.
+/// nothing is saved and the keys that worked before stay (docs/APP-FILL.md
+/// §12.3). Switching "fill other apps" or the quick search on with a key that
+/// cannot be registered is saved all the same; the page shows the error.
 #[tauri::command]
 pub async fn desktop_settings_set<R: Runtime>(
     app: AppHandle<R>,
@@ -753,30 +757,32 @@ pub async fn desktop_settings_set<R: Runtime>(
     let before = lock(&state.desktop).get()?;
     let next = before.apply_patch(&patch)?;
     let test = testenv::shortcut_override();
-    let wanted = shortcut::wanted(&next, test.as_ref());
     // An async command: not the main thread, where the plugin does the work.
     let plugin = shortcut::Plugin(&app);
-    let key_changes = next.shortcut != before.shortcut;
+    let (fill_keys, search_keys) = (&fill.shortcuts, &fill.search_shortcuts);
+    let key_changes = next.shortcut != before.shortcut || next.search_shortcut != before.search_shortcut;
     if key_changes {
-        fill.shortcuts.apply(&plugin, wanted.as_deref()).map_err(|code| {
+        shortcut::change_keys(fill_keys, search_keys, &plugin, &before, &next, test.as_ref()).map_err(|code| {
             CmdError::new(if code == shortcut::IN_USE { "SHORTCUT_IN_USE" } else { "SHORTCUT_FAILED" }, "the shortcut could not be registered")
         })?;
     }
     let saved = match lock(&state.desktop).set(&patch) {
         Ok(saved) => saved,
         Err(e) => {
-            // Not saved after all: the registration goes back too.
-            fill.shortcuts.follow(&plugin, shortcut::wanted(&before, test.as_ref()).as_deref());
+            // Not saved after all: the registrations go back too.
+            if key_changes {
+                fill_keys.follow(&plugin, None);
+                search_keys.follow(&plugin, None);
+            }
+            shortcut::follow_settings(fill_keys, search_keys, &plugin, &before, test.as_ref());
             return Err(e.into());
         }
     };
     state.refresh_settings();
-    if !key_changes {
-        fill.shortcuts.follow(&plugin, wanted.as_deref());
-    }
-    // Switched off: the coordinator thread lets go of everything.
+    shortcut::follow_settings(fill_keys, search_keys, &plugin, &saved, test.as_ref());
+    // Switched off: the coordinator thread lets go of what is open.
     fill.send(Msg::Settings);
-    Ok(desktop_settings_value(&saved, fill.shortcuts.error()))
+    Ok(desktop_settings_value(&saved, fill_keys.error(), search_keys.error()))
 }
 
 /// Start at sign-in: read from the registry, never from a file (§8.6).
@@ -1172,9 +1178,12 @@ mod tests {
     #[test]
     fn the_settings_page_is_told_why_the_shortcut_is_not_registered() {
         let settings = DesktopSettings::default();
-        assert_eq!(desktop_settings_value(&settings, None)["shortcutError"], Value::Null);
-        let value = desktop_settings_value(&settings, Some(shortcut::IN_USE));
+        let none = desktop_settings_value(&settings, None, None);
+        assert_eq!((&none["shortcutError"], &none["searchShortcutError"]), (&Value::Null, &Value::Null));
+        let value = desktop_settings_value(&settings, Some(shortcut::IN_USE), Some(shortcut::SAME));
         assert_eq!(value["shortcutError"], "IN_USE");
+        assert_eq!(value["searchShortcutError"], "SAME");
+        assert_eq!(value["quickSearch"], true);
         assert_eq!(value["shortcut"], Value::Null, "the saved value stays what it was");
         assert_eq!(value["appFill"], true);
     }

@@ -34,6 +34,8 @@ pub enum ViewKind {
     Info,
     /// What a fill did.
     Result,
+    /// The quick search window: every login, no target; choosing copies.
+    Search,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -104,6 +106,9 @@ enum Target {
     Fill(Snapshot),
     /// Not fillable for `why`, but the copy hint is offered.
     Copy { target: PartialTarget, why: Refusal },
+    /// The quick search window. No app was looked at, so there is nothing to
+    /// identify, link or fill: only copying.
+    Search,
 }
 
 impl Target {
@@ -111,6 +116,7 @@ impl Target {
         match self {
             Target::Fill(s) => (Some(&s.window), Some(&s.process), Some(&s.signature)),
             Target::Copy { target: p, .. } => (p.window.as_ref(), p.process.as_ref(), p.signature.as_ref()),
+            Target::Search => (None, None, None),
         }
     }
 
@@ -192,6 +198,7 @@ fn list_view(target: &Target, index: &Index, ticket: TicketId) -> PickerView {
     let (kind, refusal, field, password_field_found) = match target {
         Target::Fill(s) => (ViewKind::Fill, None, Some(s.focused.kind()), matches!(s.password_guess, PasswordGuess::Found(_))),
         Target::Copy { why, .. } => (ViewKind::Copy, Some(*why), None, false),
+        Target::Search => (ViewKind::Search, None, None, false),
     };
     let ranked = rank(&index.items, match_target, field);
     PickerView {
@@ -281,6 +288,39 @@ impl Coordinator {
         }
     }
 
+    /// The quick search shortcut. Nothing about the app in front is read: the
+    /// ticket has no target and allows copying only (the same rules as the
+    /// copy hint: 500 ms in front, 30 seconds, gone on a lock). Blocks (the
+    /// relay).
+    pub fn search(&self) -> HotkeyOutcome {
+        let at = {
+            let mut inner = self.lock();
+            if inner.capturing || inner.tickets.is_busy() {
+                return HotkeyOutcome::Ignored;
+            }
+            self.engine.ports().clock.now()
+        };
+        match self.relay.index() {
+            Ok(index) if !index.locked => {
+                let mut inner = self.lock();
+                let id = inner.tickets.issue(Target::Search, Mode::Copy, at, false);
+                let view = list_view(&Target::Search, &index, id);
+                inner.view = Some(view.clone());
+                HotkeyOutcome::Show(Box::new(view))
+            }
+            Ok(_) | Err(RelayError::Locked) => {
+                let mut inner = self.lock();
+                inner.tickets.issue(Target::Search, Mode::Copy, at, true);
+                inner.view = None;
+                HotkeyOutcome::NeedsUnlock
+            }
+            Err(e) => {
+                self.lock().tickets.revoke(RevokeCause::Cancelled);
+                self.show(info_view(relay_refusal(e), None, UiPrefs::default()))
+            }
+        }
+    }
+
     /// The vault was unlocked while a ticket was waiting. Blocks.
     pub fn unlocked(&self) -> HotkeyOutcome {
         let target = {
@@ -362,7 +402,7 @@ impl Coordinator {
     pub fn anchor(&self) -> Option<Rect> {
         match &*self.lock().tickets.target()? {
             Target::Fill(snapshot) => Some(snapshot.focused.rect),
-            Target::Copy { .. } => None,
+            Target::Copy { .. } | Target::Search => None,
         }
     }
 
@@ -679,6 +719,90 @@ mod tests {
         assert_eq!(c.copy(ticket(&view), "other", CopyField::Totp, false, PICKER_LABEL).unwrap().expose(), "code-of-other");
         assert!(!w.all_calls().iter().any(|c| c.starts_with("uia.") || c == "restore"));
         assert_eq!(c.copy(ticket(&view), "strong", CopyField::Password, false, "main").unwrap_err().detail, Detail::WrongWindow);
+    }
+
+    #[test]
+    fn the_quick_search_lists_every_login_and_only_copies() {
+        let w = World::login_form();
+        w.relay_items(vec![item("other", "Other"), linked_item("strong", "Example", Some("Example Corp"))]);
+        let view = show(w.coordinator().search());
+        assert_eq!(view.kind, ViewKind::Search);
+        assert_eq!((view.reason, view.detail, view.field, view.app.as_ref()), (None, None, None, None), "no app was looked at");
+        assert_eq!((view.linkable, view.linked), (false, 0), "nothing counts as linked");
+        assert_eq!(view.rows.len(), 2);
+        assert_eq!(w.coordinator().anchor(), None);
+        // Nothing of the app in front was read: no UI Automation, no process, no signer.
+        assert!(w.all_calls().is_empty(), "{:?}", w.all_calls());
+        assert_eq!(w.signer_calls(), 0);
+        assert!(!serde_json::to_string(&view).unwrap().contains("pw-of"), "no secret in the view");
+
+        // The same guard as every list: half a second in front first.
+        let c = w.coordinator();
+        let early = c.copy(ticket(&view), "strong", CopyField::Password, false, PICKER_LABEL).unwrap_err();
+        assert_eq!(early.reason, Reason::TooEarly);
+        w.picker_up();
+        assert_eq!(c.copy(ticket(&view), "strong", CopyField::Password, false, PICKER_LABEL).unwrap().expose(), "pw-of-strong");
+        assert_eq!(c.copy(ticket(&view), "strong", CopyField::Username, false, PICKER_LABEL).unwrap().expose(), "user-secret-of-strong");
+        assert_eq!(c.copy(ticket(&view), "other", CopyField::Totp, false, PICKER_LABEL).unwrap().expose(), "code-of-other");
+        // "Link this app" has no app to link to.
+        c.copy(ticket(&view), "strong", CopyField::Password, true, PICKER_LABEL).unwrap();
+        assert!(w.relay_links().is_empty());
+        // A search ticket never fills, and only the picker may use it.
+        let e = c.choose(ticket(&view), "strong", SecretKind::Login, false, PICKER_LABEL).unwrap_err();
+        assert_eq!((e.reason, e.detail), (Reason::InvalidTicket, Detail::WrongMode));
+        assert_eq!(c.copy(ticket(&view), "strong", CopyField::Password, false, "main").unwrap_err().detail, Detail::WrongWindow);
+        assert!(!w.all_calls().iter().any(|c| c.starts_with("uia.") || c == "restore"));
+    }
+
+    #[test]
+    fn the_quick_search_ends_like_any_list() {
+        let w = World::login_form();
+        w.relay_items(vec![item("other", "Other")]);
+        // Lost the foreground.
+        let view = show(w.coordinator().search());
+        w.picker_up();
+        w.edit(|s| s.foreground = Some(w.hwnd()));
+        assert!(!w.coordinator().picker_focus_changed());
+        assert_eq!(w.coordinator().copy(ticket(&view), "other", CopyField::Password, false, PICKER_LABEL).unwrap_err().reason, Reason::InvalidTicket);
+        // A lock.
+        let view = show(w.coordinator().search());
+        w.picker_up();
+        assert!(w.coordinator().revoke(RevokeCause::Locked), "the window is to close");
+        assert!(w.coordinator().copy(ticket(&view), "other", CopyField::Password, false, PICKER_LABEL).is_err());
+        // 30 seconds.
+        let view = show(w.coordinator().search());
+        w.picker_up();
+        w.advance(CHOOSE_LIMIT);
+        assert_eq!(w.coordinator().tick().map(|v| (v.kind, v.reason)), Some((ViewKind::Info, Some(Reason::Expired))));
+        assert!(w.coordinator().copy(ticket(&view), "other", CopyField::Password, false, PICKER_LABEL).is_err());
+    }
+
+    #[test]
+    fn the_quick_search_waits_for_the_unlock_and_is_not_asked_twice() {
+        let w = World::login_form();
+        w.relay_items(vec![item("other", "Other")]);
+        w.relay_locked(true);
+        assert_eq!(w.coordinator().search(), HotkeyOutcome::NeedsUnlock);
+        w.relay_locked(false);
+        let view = show(w.coordinator().unlocked());
+        assert_eq!(view.kind, ViewKind::Search);
+        w.picker_up();
+        // A list that is up is not replaced, by either shortcut.
+        assert_eq!(w.coordinator().search(), HotkeyOutcome::Ignored);
+        assert_eq!(w.hotkey(), HotkeyOutcome::Ignored);
+        assert_eq!(w.coordinator().copy(ticket(&view), "other", CopyField::Password, false, PICKER_LABEL).unwrap().expose(), "pw-of-other");
+        // Closed: the next search gets a new ticket.
+        w.coordinator().picker_closed();
+        let again = show(w.coordinator().search());
+        assert_ne!(again.ticket, view.ticket);
+    }
+
+    #[test]
+    fn a_vault_that_does_not_answer_the_search_is_reported() {
+        let w = World::login_form();
+        w.relay_fail_index(Some(RelayError::Timeout));
+        let view = show(w.coordinator().search());
+        assert_eq!((view.kind, view.reason, view.ticket), (ViewKind::Info, Some(Reason::RelayFailed), None));
     }
 
     #[test]

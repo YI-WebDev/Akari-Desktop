@@ -43,6 +43,8 @@ const MASTER = 'phase four appfill e2e password';
 const TEST_KEY = 'Ctrl+Shift+Alt+F24';
 const OTHER_KEY = 'Ctrl+Shift+Alt+F23';
 const TAKEN_KEY = 'Ctrl+Shift+Alt+F22';
+// The quick search's key in this test (its real default is never registered here).
+const SEARCH_KEY = 'Ctrl+Shift+Alt+F21';
 const PICKER_PAGE = '/desktop/picker/picker.html';
 
 const work = mkdtempSync(join(tmpdir(), 'akari-e2e-appfill-'));
@@ -162,7 +164,12 @@ test('the shortcut is registered through the plugin, with the test key, not Ctrl
   assert.deepEqual(registered.slice(1, 4), ['true', registered[2], '-']);
   assert.notEqual(registered[2], '0');
   const settings = await invokeFrom(page, 'desktop_settings_get');
-  assert.deepEqual(settings.value, { version: 1, lockOnSessionLock: true, lockOnSuspend: true, appFill: true, shortcut: null, shortcutError: null });
+  assert.deepEqual(settings.value, {
+    version: 1, lockOnSessionLock: true, lockOnSuspend: true, appFill: true, shortcut: null, shortcutError: null,
+    quickSearch: true, searchShortcut: null, searchShortcutError: null,
+  });
+  // The quick search's default (Ctrl+Shift+F8) is never registered by a test.
+  assert.match(stderr, /\[akari\] appfill: search key registered=false id=0 error=-/);
 });
 
 test('Rust asks the vault in main and gets the index (the relay round trip)', { skip: skipVisible }, async () => {
@@ -478,6 +485,63 @@ test('an app that does not respond gets the copy hint; nothing is copied or fill
   picker = null;
 });
 
+test('the quick search: its own key, every login for copying only, the same key closes it', { skip: skipVisible }, async () => {
+  const set = (patch) => invokeFrom(page, 'desktop_settings_set', { patch });
+  // The same key as the other shortcut is refused before anything is registered or saved.
+  const same = await set({ searchShortcut: 'Ctrl+Shift+F9' });
+  assert.deepEqual([same.ok, same.code], [false, 'SHORTCUT_SAME'], JSON.stringify(same));
+  let from = stderr.length;
+  const chosen = await set({ searchShortcut: SEARCH_KEY });
+  assert.deepEqual([chosen.ok, chosen.value?.searchShortcut, chosen.value?.searchShortcutError], [true, SEARCH_KEY, null], JSON.stringify(chosen));
+  const registered = await line(/search key registered=true id=(\d+) error=-/, from);
+  assert.ok(registered, stderr.slice(from));
+
+  // The message Windows sends for that key; no key is pressed.
+  from = stderr.length;
+  assert.equal(hotkeyEvent(app.pid, registered[1]), 'ok');
+  assert.equal((await line(/\[akari\] search: handler on the main thread: (\w+)/, from))?.[1], 'true', 'the plugin\'s handler tells the two keys apart');
+  const shown = await line(/picker shown kind=(\w+) reason=(\S+) detail=(\S+) after_ms=(\d+)/, from, 30000);
+  assert.deepEqual(shown?.slice(1, 4), ['Search', '-', '-'], stderr.slice(from));
+  shownAfterMs.push(Number(shown[4]));
+  picker = await pickerPage();
+  const view = (await invokeFrom(picker, 'appfill_view')).value;
+  assert.deepEqual([view.kind, view.app, view.field, view.reason, view.linkable], ['search', null, null, null, false], 'nothing about an app');
+  assert.match(view.ticket, /^[0-9a-f]{32}$/);
+  assert.deepEqual(view.rows.map((r) => r.title), ['E2E Login']);
+  assert.ok(!JSON.stringify(view).includes('e2e-secret-password'), 'the window never gets a secret');
+  const itemId = view.rows[0].id;
+  // Rust's guards: not in front (never, in quiet mode), so nothing is copied; a search ticket never fills.
+  const copy = await invokeFrom(picker, 'appfill_copy', { ticket: view.ticket, itemId, field: 'username' });
+  assert.deepEqual([copy.ok, copy.code, copy.message], [false, 'TOO_EARLY', 'PICKER_NOT_FOREGROUND']);
+  const fill = await invokeFrom(picker, 'appfill_choose', { ticket: view.ticket, itemId, kind: 'login' });
+  assert.deepEqual([fill.ok, fill.code, fill.message], [false, 'INVALID_TICKET', 'WRONG_MODE']);
+  // Drawn with Akari's menu: the window's name on top, the search field, the row.
+  const box = await menuBox(picker);
+  assert.deepEqual({ left: box.left, top: box.top, width: box.width }, { left: 0, top: 0, width: 360 });
+
+  // The fill key while the search is up: ignored, the search stays.
+  from = stderr.length;
+  assert.equal(await trayHook(env, 'shortcut'), 0);
+  assert.ok(await line(/shortcut ignored/, from), stderr.slice(from));
+  assert.equal((await invokeFrom(picker, 'appfill_view')).value.ticket, view.ticket);
+  // The search key again closes it.
+  from = stderr.length;
+  assert.equal(await trayHook(env, 'search'), 0);
+  assert.ok(await line(/search closed by its key/, from), stderr.slice(from));
+  assert.equal(await until(() => windowState('picker'), 'no-window'), 'no-window');
+  picker = null;
+
+  // Off: the key goes, and the hook does nothing.
+  from = stderr.length;
+  assert.equal((await set({ quickSearch: false })).value?.quickSearch, false);
+  assert.ok(await line(/search key registered=false id=0 error=-/, from), stderr.slice(from));
+  assert.equal(await trayHook(env, 'search'), 0);
+  await sleep(1500);
+  assert.equal(windowState('picker'), 'no-window', 'no search window while it is off');
+  assert.ok(!/picker shown/.test(stderr.slice(from)));
+  assert.equal((await set({ quickSearch: true })).ok, true);
+});
+
 /** Locks through the tray and closes the window: locked and hidden, so main is destroyed. */
 async function lockAndHide() {
   await detach();
@@ -519,6 +583,29 @@ test('locked: the lock screen comes with the note; unlocking brings the candidat
   assert.equal(await page.evaluate(() => globalThis.__akariPlatform.lockNote()), null, 'the note is gone with the wait');
   assert.equal(await cancelPicker(picker, view.ticket), true);
   assert.equal(await until(() => windowState('picker'), 'no-window'), 'no-window');
+  picker = null;
+});
+
+test('locked: the quick search waits behind the lock screen with its own note, and a lock ends it', { skip: skipVisible }, async () => {
+  await lockAndHide();
+  const from = stderr.length;
+  assert.equal(await trayHook(env, 'search'), 0);
+  assert.ok(await line(/\[akari\] appfill: needs unlock/, from, 30000), stderr.slice(from));
+  assert.equal(await until(() => windowState('main'), 'visible', 30000), 'visible');
+  assert.equal(windowState('picker'), 'no-window', 'no list before the unlock');
+  await attach();
+  await page.waitForSelector('#gate.on[data-mode="lock"]', { timeout: 30000 });
+  assert.equal(await page.textContent('#lockStatus'), '検索するには、ロックを解除してください');
+
+  await unlockThroughTheLockScreen();
+  const shown = await line(/picker shown kind=(\w+)/, from, 30000);
+  assert.equal(shown?.[1], 'Search', stderr.slice(from));
+  picker = await pickerPage();
+  const view = (await invokeFrom(picker, 'appfill_view')).value;
+  assert.deepEqual([view.kind, view.rows.length], ['search', 1]);
+  assert.equal(await until(() => windowState('main'), 'hidden'), 'hidden', 'main goes back where it was');
+  assert.equal(await trayHook(env, 'lock'), 0);
+  assert.equal(await until(() => windowState('picker'), 'no-window'), 'no-window', 'the search goes with the lock');
   picker = null;
 });
 

@@ -123,6 +123,17 @@ pub fn place(anchor: Option<Rect>, fallback: Option<Rect>, work: Rect, width: i3
     }
 }
 
+/// The quick search: centred across the work area, a fifth of the way down,
+/// like a launcher. Its top stays put while the list grows and shrinks (the
+/// menu is drawn from the window's top), and the whole menu stays inside.
+pub fn place_search(work: Rect, width: i32, menu_height: i32) -> Placement {
+    let x = work.left + (work.right - work.left - width) / 2;
+    let y = work.top + (work.bottom - work.top) / 5;
+    let x = x.min(work.right - width).max(work.left);
+    let y = y.min(work.bottom - menu_height).max(work.top);
+    Placement { x, y, above: false }
+}
+
 /// The clip region, in physical pixels, for a menu of `css` CSS pixels at
 /// `scale`. Never larger than the window (`WIDTH` x `HEIGHT` at that scale).
 /// Worked out from the window's fixed logical size, not its size right now:
@@ -148,8 +159,8 @@ mod win {
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsHungAppWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos, ShowWindow,
-        SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsHungAppWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos,
+        ShowWindow, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
     };
 
     fn hwnd_of(id: WindowId) -> HWND {
@@ -181,6 +192,16 @@ mod win {
         let mut r = RECT::default();
         // SAFETY: a plain query; a handle that is no longer a window fails.
         unsafe { GetWindowRect(hwnd_of(id), &mut r) }.ok().map(|()| rect(r))
+    }
+
+    /// Where the mouse pointer is. Never read in quiet tests.
+    pub fn cursor() -> Option<(i32, i32)> {
+        if testenv::quiet() {
+            return None;
+        }
+        let mut p = POINT::default();
+        // SAFETY: a plain query into a local.
+        unsafe { GetCursorPos(&mut p) }.ok().map(|()| (p.x, p.y))
     }
 
     /// The work area (the monitor without the taskbar) nearest to a point.
@@ -259,6 +280,9 @@ mod win {
     pub fn window_rect(_id: WindowId) -> Option<Rect> {
         None
     }
+    pub fn cursor() -> Option<(i32, i32)> {
+        None
+    }
     pub fn work_area(_x: i32, _y: i32) -> Option<Rect> {
         None
     }
@@ -272,7 +296,7 @@ mod win {
     }
 }
 
-pub use win::{clip, foreground, id, is_hung, move_to, primary_button_down, show, window_rect, work_area};
+pub use win::{clip, cursor, foreground, id, is_hung, move_to, primary_button_down, show, window_rect, work_area};
 
 #[cfg(test)]
 mod tests {
@@ -328,6 +352,17 @@ mod tests {
         // A target window that is mostly off screen: still inside the work area.
         let off = Rect { left: 1800, top: 900, right: 2600, bottom: 1500 };
         assert_eq!(place(None, Some(off), WORK, W, MENU), Placement { x: 1920 - W, y: 1040 - MENU, above: false });
+    }
+
+    #[test]
+    fn the_quick_search_goes_high_in_the_middle_of_the_monitor() {
+        assert_eq!(place_search(WORK, W, MENU), Placement { x: (1920 - W) / 2, y: 1040 / 5, above: false });
+        // A second monitor to the left.
+        let left = Rect { left: -1920, top: 0, right: 0, bottom: 1040 };
+        assert_eq!(place_search(left, W, MENU).x, -1920 + (1920 - W) / 2);
+        // A small work area: the whole menu stays inside.
+        let small = Rect { left: 0, top: 0, right: 300, bottom: 500 };
+        assert_eq!(place_search(small, W, MENU), Placement { x: 0, y: 500 - MENU, above: false });
     }
 
     #[test]

@@ -11,6 +11,10 @@
  *
  * What cannot be done with the pinned menu yet, and is therefore left out:
  * the "link this app" checkbox and Shift+Enter (copy the user name).
+ *
+ * The quick search (kind `search`) is the same window with a list for
+ * copying only: Enter copies the password (or the code), Shift+Enter the
+ * user name, with the menu's own `enterLabel` / `altLabel` and row `alt`.
  */
 (() => {
   'use strict';
@@ -37,7 +41,9 @@
   let flash = null;
 
   const lang = () => (globalThis.__akariI18n.lang() === 'en' ? 'en' : 'ja');
-  const listed = (view) => view.kind === 'fill' || view.kind === 'copy';
+  const listed = (view) => view.kind === 'fill' || view.kind === 'copy' || view.kind === 'search';
+  const copies = (view) => view.kind === 'copy' || view.kind === 'search';
+  const COPIED = { password: 'copiedPassword', username: 'copiedUsername', totp: 'copiedCode' };
 
   function close() {
     picker.invoke('appfill_cancel', { ticket: current?.ticket ?? null }).catch(() => {});
@@ -92,7 +98,11 @@
 
   function rowsFor(view) {
     if (busy || !listed(view)) return [];
-    return words.rows(lang(), view, query).map((row) => ({ ...row, choose: () => choose(view, row) }));
+    return words.rows(lang(), view, query).map((row) => ({
+      ...row,
+      choose: () => choose(view, row, row.copy),
+      alt: row.alt ? () => choose(view, row, row.alt) : undefined,
+    }));
   }
 
   const noteFor = (view) => flash ?? words.note(lang(), view, query);
@@ -108,6 +118,7 @@
     flash = null;
     if (menu) menu.destroy();
     if (!host) ({ host, root } = makeHost());
+    const searching = view.kind === 'search';
     menu = globalThis.__akariMenuView.render({
       root,
       rows: rowsFor(view),
@@ -117,8 +128,10 @@
       t: (text, params) => (view.kind === 'copy' && text === ENTER_LABEL ? words.say(l, 'copy') : globalThis.__akariI18n.t(text, params)),
       header: words.header(l, view),
       search: listed(view)
-        ? { placeholder: words.say(l, 'search'), value: query, onInput: (value) => { query = value; flash = null; refresh(); } }
+        ? { placeholder: words.say(l, searching ? 'searchPlaceholder' : 'search'), value: query, onInput: (value) => { query = value; flash = null; refresh(); } }
         : null,
+      enterLabel: searching ? words.say(l, 'copy') : null,
+      altLabel: searching ? words.say(l, 'altUsername') : null,
     });
     fit(menu.menu);
     watchSize(menu.menu);
@@ -126,19 +139,21 @@
     if (menu.input) menu.input.focus();
   }
 
-  async function choose(view, row) {
+  /** `field`: what the quick search copies (password, username, totp); the copy hint always copies the password or the code. */
+  async function choose(view, row, field) {
     if (busy || view !== current || !view.ticket) return;
     const l = lang();
-    const copying = view.kind === 'copy';
+    const copying = copies(view);
     busy = true;
     // LINK: when Akari's menu has the "link this app" checkbox, its state is
     // sent with these two commands (see LINK_THIS_APP in src-tauri/src/appfill.rs).
     try {
       if (copying) {
-        await picker.invoke('appfill_copy', { ticket: view.ticket, itemId: row.id, field: row.kind === 'totp' ? 'totp' : 'password' });
+        const what = row.kind === 'totp' ? 'totp' : (view.kind === 'search' && field === 'username' ? 'username' : 'password');
+        await picker.invoke('appfill_copy', { ticket: view.ticket, itemId: row.id, field: what });
         if (view !== current) return;
         // The list stays: the ticket allows more copies until the window closes.
-        flash = words.say(l, row.kind === 'totp' ? 'copiedCode' : 'copiedPassword');
+        flash = words.say(l, COPIED[what]);
       } else {
         flash = words.say(l, 'filling');
         refresh();

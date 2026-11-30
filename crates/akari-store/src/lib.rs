@@ -23,7 +23,7 @@ mod keep;
 pub mod migrate;
 
 pub use file::{write_atomic, FileStore};
-pub use desktop::{is_valid_shortcut, DesktopSettings, DesktopSettingsFile, DEFAULT_SHORTCUT};
+pub use desktop::{is_valid_shortcut, DesktopSettings, DesktopSettingsFile, DEFAULT_SEARCH_SHORTCUT, DEFAULT_SHORTCUT};
 pub use keep::KeepFile;
 
 pub const VAULT_KEY: &str = "akari.vault";
@@ -75,6 +75,8 @@ pub enum StoreError {
     Unreadable,
     /// The disk read or write failed.
     Io,
+    /// The two shortcuts of `desktop.json` would be the same key.
+    SameShortcut,
 }
 
 impl StoreError {
@@ -85,6 +87,7 @@ impl StoreError {
             StoreError::Conflict { .. } => "CONFLICT",
             StoreError::Unreadable => "INVALID",
             StoreError::Io => "INTERNAL",
+            StoreError::SameShortcut => "SHORTCUT_SAME",
         }
     }
 
@@ -98,6 +101,7 @@ impl StoreError {
             StoreError::ResponseTooLarge => "response is too large".into(),
             StoreError::Unreadable => "stored data is unreadable".into(),
             StoreError::Io => "could not access the storage folder".into(),
+            StoreError::SameShortcut => "the two shortcuts would be the same key".into(),
         }
     }
 }

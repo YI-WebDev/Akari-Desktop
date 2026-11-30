@@ -100,10 +100,13 @@ test('each window is granted only its own commands, and every command is granted
 });
 
 test('the shortcut rule of the settings page is the rule Rust applies', async () => {
-  const { DEFAULT_SHORTCUT, isValidShortcut, shortcutFromEvent } = await import(pathToFileURL(join(root, 'desktop', 'views', 'shortcut-rule.js')).href);
+  const { DEFAULT_SHORTCUT, DEFAULT_SEARCH_SHORTCUT, isValidShortcut, shortcutFromEvent } = await import(pathToFileURL(join(root, 'desktop', 'views', 'shortcut-rule.js')).href);
   const rust = read('crates/akari-store/src/desktop.rs');
   assert.equal(DEFAULT_SHORTCUT, /pub const DEFAULT_SHORTCUT: &str = "([^"]+)";/.exec(rust)?.[1]);
   assert.equal(DEFAULT_SHORTCUT, 'Ctrl+Shift+F9');
+  assert.equal(DEFAULT_SEARCH_SHORTCUT, /pub const DEFAULT_SEARCH_SHORTCUT: &str = "([^"]+)";/.exec(rust)?.[1]);
+  assert.equal(DEFAULT_SEARCH_SHORTCUT, 'Ctrl+Shift+F8');
+  assert.ok(isValidShortcut(DEFAULT_SEARCH_SHORTCUT) && DEFAULT_SEARCH_SHORTCUT !== DEFAULT_SHORTCUT);
   // The lists of the Rust test (`cargo test` holds them against the Rust rule).
   const rules = rust.slice(rust.indexOf('fn shortcut_rules()'));
   const list = (name) => [...(new RegExp(`for ${name} in \\[([\\s\\S]*?)\\] \\{`).exec(rules)?.[1] ?? '').matchAll(/"([^"]*)"/g)].map((m) => m[1]);
