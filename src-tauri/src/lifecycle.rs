@@ -220,7 +220,7 @@ impl Worker {
     fn refresh_tray(&self) {
         if let Some(tray) = self.app.try_state::<Tray>() {
             let state = self.state();
-            tray.set_lock_enabled(tray::lock_enabled(state.has_session_key(), state.has_keep_file()));
+            tray.set_lock_enabled(tray::lock_enabled(state.has_session_key(), state.has_keep_file(), state.passwordless()));
         }
     }
 
@@ -342,7 +342,8 @@ impl Worker {
     fn lock(&mut self) {
         let app = self.app.clone();
         let state = app.state::<AppState>();
-        if state.is_locked() {
+        // Without a master password the page would open the vault again at once.
+        if state.is_locked() || state.passwordless() {
             return;
         }
         let generation = state.session_generation();

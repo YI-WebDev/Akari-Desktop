@@ -17,7 +17,7 @@
 
 ### E2E
 
-- 3 本あります。`tests/e2e/webview2.test.mjs`（画面と保存）、`tests/e2e/resident.test.mjs`（常駐）、`tests/e2e/appfill.test.mjs`（ほかのアプリへの入力とクイック検索のうち、前面とキーが要らない部分）。
+- 4 本あります。`tests/e2e/webview2.test.mjs`（画面と保存）、`tests/e2e/resident.test.mjs`（常駐）、`tests/e2e/appfill.test.mjs`（ほかのアプリへの入力とクイック検索のうち、前面とキーが要らない部分）、`tests/e2e/passwordless.test.mjs`（マスターパスワードなしの保管庫が、トレイの「ロック」・Windows のロック・スリープ・再起動でロックしないこと）。
 - 保存先は一時フォルダです（`AKARI_DESKTOP_DATA_DIR`）。
 - 目立たないモードでは、窓を画面の外に出し、前に出さず、タスクバーにも出しません。窓を前に出す必要がある F5 のテストと、必ず前に出る保存ダイアログのテストは飛ばします。
 - クリップボードを書き換えますが、終わったら元の文字を戻します（文字以外は戻せません）。

@@ -276,13 +276,13 @@ test('tabs.query returns no tabs, so the autofill UI stays hidden', async () => 
 });
 
 test('a fresh vault reports not initialized, then setup unlocks it', async () => {
-  assert.deepEqual(await send(MSG.VAULT_STATUS), { ok: true, data: { initialized: false, locked: true } });
+  assert.deepEqual(await send(MSG.VAULT_STATUS), { ok: true, data: { initialized: false, locked: true, passwordless: false } });
   const res = await send(MSG.VAULT_SETUP, { masterPassword: PASSWORD });
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.ok(backend.store.has('akari.vault'), 'record is stored through storage_set');
   assert.ok(backend.store.has('akari.backup'));
   assert.match(backend.session.get('akari.session')?.dek ?? '', /^[A-Za-z0-9+/]{43}=$/, 'data key goes to the Rust session');
-  assert.deepEqual((await send(MSG.VAULT_STATUS)).data, { initialized: true, locked: false });
+  assert.deepEqual((await send(MSG.VAULT_STATUS)).data, { initialized: true, locked: false, passwordless: false });
   assert.equal(chrome.runtime.getManifest().version, '0.1.0');
 });
 
@@ -318,7 +318,7 @@ test('lock clears the session and tells the popup through storage.onChanged', as
     const removal = seen.find((s) => s.area === 'session' && 'akari.session' in s.changes);
     assert.ok(removal, 'onChanged fired for the session key');
     assert.equal(removal.changes['akari.session'].newValue, undefined);
-    assert.deepEqual((await send(MSG.VAULT_STATUS)).data, { initialized: true, locked: true });
+    assert.deepEqual((await send(MSG.VAULT_STATUS)).data, { initialized: true, locked: true, passwordless: false });
   } finally {
     chrome.storage.onChanged.removeListener(listener);
   }

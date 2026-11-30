@@ -153,13 +153,13 @@ test('close hides the window, the app keeps running, Open shows it again, Quit e
   assert.equal(app.exitCode, null, 'the app is still running');
   assert.ok(existsSync(join(dataDir, 'window-state.json')), 'the window state is saved when the window is hidden');
   // Unlocked and hidden: the WebView stays (U1) and the vault stays unlocked.
-  assert.deepEqual(await status(), { initialized: true, locked: false });
+  assert.deepEqual(await status(), { initialized: true, locked: false, passwordless: false });
   assert.ok(children() > 0, 'the hidden WebView is kept while unlocked');
 
   // "Open" in the tray menu.
   assert.equal(await trayHook(env, 'open'), 0);
   assert.equal(await until(windowState, 'visible'), 'visible', 'Open shows the same window again');
-  assert.deepEqual(await status(), { initialized: true, locked: false }, 'still unlocked, same page');
+  assert.deepEqual(await status(), { initialized: true, locked: false, passwordless: false }, 'still unlocked, same page');
   assert.equal((await send({ type: 'vault/getAll' })).data.items.length, 1);
 
   // A second launch (no arguments) does the same as Open.
@@ -208,7 +208,7 @@ test('locked and hidden: the window and every WebView2 process of the app are go
   assert.equal(await until(windowState, 'visible'), 'visible');
   await attach();
   await page.waitForSelector('#gate.on[data-mode="lock"]', { timeout: 30000 });
-  assert.deepEqual(await status(), { initialized: true, locked: true });
+  assert.deepEqual(await status(), { initialized: true, locked: true, passwordless: false });
   assert.equal(await page.locator('.row').count(), 0);
 });
 
@@ -220,7 +220,7 @@ test('tray Lock with the window on screen: the page locks and stays', async () =
   await sleep(500);
   assert.equal(windowState(), 'visible');
   assert.equal(await page.evaluate(() => window.__samePage === true), true, 'the page itself locked; it was not replaced');
-  assert.deepEqual(await status(), { initialized: true, locked: true });
+  assert.deepEqual(await status(), { initialized: true, locked: true, passwordless: false });
 });
 
 test('the auto-lock alarm: the page locks; a hidden page is destroyed afterwards', async () => {
@@ -268,7 +268,7 @@ test('a page that does not confirm the lock is locked by Rust and replaced by a 
   assert.ok(Date.now() - asked < 20000);
   assert.equal(windowState(), 'visible', 'it was on screen, so the lock screen is shown again');
   await page.waitForSelector('#gate.on[data-mode="lock"]', { timeout: 30000 });
-  assert.deepEqual(await status(), { initialized: true, locked: true }, 'Rust removed the session key');
+  assert.deepEqual(await status(), { initialized: true, locked: true, passwordless: false }, 'Rust removed the session key');
 });
 
 test('Windows lock and sleep lock at once, per their switches; "never" switches both off', async () => {
@@ -288,7 +288,7 @@ test('Windows lock and sleep lock at once, per their switches; "never" switches 
     }
     assert.ok(fresh, `${what}: the window was replaced`);
     await page.waitForSelector('#gate.on[data-mode="lock"]', { timeout: 30000 });
-    assert.deepEqual(await status(), { initialized: true, locked: true }, what);
+    assert.deepEqual(await status(), { initialized: true, locked: true, passwordless: false }, what);
     assert.equal(windowState(), 'visible', `${what}: the lock screen is on screen`);
   };
   await lockedByEvent('lock', 'Windows lock (WTS_SESSION_LOCK)');
@@ -303,7 +303,7 @@ test('Windows lock and sleep lock at once, per their switches; "never" switches 
   await invoke('desktop_settings_set', { patch: { lockOnSessionLock: false, lockOnSuspend: false } });
   for (const event of ['lock', 'disconnect', 'suspend']) assert.equal(systemEvent(app.pid, event), 'ok');
   await sleep(1500);
-  assert.deepEqual(await status(), { initialized: true, locked: false }, 'both switches off: still unlocked');
+  assert.deepEqual(await status(), { initialized: true, locked: false, passwordless: false }, 'both switches off: still unlocked');
   await invoke('desktop_settings_set', { patch: { lockOnSessionLock: true, lockOnSuspend: true } });
 
   // Auto-lock "never": the switches do not apply.
@@ -312,7 +312,7 @@ test('Windows lock and sleep lock at once, per their switches; "never" switches 
   assert.ok(existsSync(join(dataDir, 'keep.bin')), 'keep.bin written');
   for (const event of ['lock', 'suspend']) assert.equal(systemEvent(app.pid, event), 'ok');
   await sleep(1500);
-  assert.deepEqual(await status(), { initialized: true, locked: false }, '"never": Windows lock and sleep do not lock');
+  assert.deepEqual(await status(), { initialized: true, locked: false, passwordless: false }, '"never": Windows lock and sleep do not lock');
   assert.ok(existsSync(join(dataDir, 'keep.bin')));
 
   // Resume and a sign-out message do not break anything (sign-out wipes the key in memory).
@@ -323,7 +323,7 @@ test('Windows lock and sleep lock at once, per their switches; "never" switches 
 
 test('auto-lock "never": a lock by hand removes keep.bin, and the next window shows the lock screen', async () => {
   // Hidden and unlocked ("never" is on from the test before), then "Lock" in the tray.
-  assert.deepEqual(await status(), { initialized: true, locked: false });
+  assert.deepEqual(await status(), { initialized: true, locked: false, passwordless: false });
   assert.equal(appWindow(app.pid, 'close'), 'ok');
   assert.equal(await until(windowState, 'hidden'), 'hidden');
   await detach();
@@ -335,7 +335,7 @@ test('auto-lock "never": a lock by hand removes keep.bin, and the next window sh
   assert.equal(await until(windowState, 'visible'), 'visible');
   await attach();
   await page.waitForSelector('#gate.on[data-mode="lock"]', { timeout: 30000 });
-  assert.deepEqual(await status(), { initialized: true, locked: true }, 'the lock by hand held');
+  assert.deepEqual(await status(), { initialized: true, locked: true, passwordless: false }, 'the lock by hand held');
 
   // The lock button in the page, then hide: same result.
   await unlockThroughTheLockScreen();
@@ -379,7 +379,7 @@ test('--minimized: no window and no WebView2 process; a never-shown window still
   assert.equal(await trayHook(env, 'peek'), 0);
   assert.equal(await until(windowState, 'hidden'), 'hidden', 'created, not shown');
   await attach();
-  assert.deepEqual(await status(), { initialized: true, locked: false }, 'the vault service answers in a never-shown WebView');
+  assert.deepEqual(await status(), { initialized: true, locked: false, passwordless: false }, 'the vault service answers in a never-shown WebView');
   peekSeconds = Math.round((Date.now() - peeked) / 100) / 10;
   // Recorded, not required: what the page itself believes about a window that was never shown.
   peekVisibility = await page.evaluate(() => document.visibilityState);
@@ -414,7 +414,7 @@ test('--minimized with keep.bin and no page: tray Lock locks in Rust (finding G-
   assert.equal(await until(windowState, 'visible'), 'visible');
   await attach();
   await page.waitForSelector('#gate.on[data-mode="lock"]', { timeout: 30000 });
-  assert.deepEqual(await status(), { initialized: true, locked: true });
+  assert.deepEqual(await status(), { initialized: true, locked: true, passwordless: false });
 });
 
 test('the context menu: edit items over a field and a selection, none elsewhere', async () => {

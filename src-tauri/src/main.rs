@@ -165,7 +165,7 @@ fn start(app: &mut tauri::App) -> Result<(), Problem> {
     app.manage(AppState::new(Box::new(store), KeepFile::new(&dir), DesktopSettingsFile::new(&dir)));
     let state = app.state::<AppState>();
 
-    let lock_on = tray::lock_enabled(state.has_session_key(), state.has_keep_file());
+    let lock_on = tray::lock_enabled(state.has_session_key(), state.has_keep_file(), state.passwordless());
     app.manage(tray::build(&handle, state.lang(), lock_on).map_err(|_| Problem::Startup)?);
 
     let destroyed = Arc::new(Destroyed::default());
