@@ -1,6 +1,7 @@
 /*
  * Akari Desktop: the wording of the candidate window and how a view from Rust
- * becomes rows (docs/APP-FILL.md §6.7, §7.3, §7.5, §9.3, §9.4, §10.6, §11).
+ * becomes rows (docs/APP-FILL.md §6.7, §7.3, §7.5, §9.3, §9.4, §10.6, §11),
+ * and of the quick search, which is the same window (kind `search`).
  *
  * A classic script with no DOM and no IPC in it, so the tests can run it in
  * Node. Japanese and English for every reason code and every detail code of
@@ -22,6 +23,10 @@
       copiedPassword: 'パスワードをコピーしました。入力先に貼り付けてください',
       copiedCode: '認証コードをコピーしました。入力先に貼り付けてください',
       copyFailed: 'コピーできませんでした',
+      searchTitle: 'Akari で検索',
+      searchPlaceholder: 'タイトル・ユーザー名・サイトで検索',
+      altUsername: 'ユーザー名',
+      copiedUsername: 'ユーザー名をコピーしました。入力先に貼り付けてください',
       signer: '署名者: {name}',
       signerNone: '署名なし',
       signerInvalid: '署名が正しくありません',
@@ -43,6 +48,10 @@
       copiedPassword: 'Password copied. Paste it into the app',
       copiedCode: 'Verification code copied. Paste it into the app',
       copyFailed: 'Could not copy',
+      searchTitle: 'Search Akari',
+      searchPlaceholder: 'Search by title, user name or site',
+      altUsername: 'User name',
+      copiedUsername: 'User name copied. Paste it into the app',
       signer: 'Signed by: {name}',
       signerNone: 'Not signed',
       signerInvalid: 'The signature is not valid',
@@ -299,6 +308,8 @@
 
   /** The upper part (§9.3), or null when the app is not known. */
   function header(lang, view) {
+    // The quick search has no app: only its name, which is also where the window is dragged.
+    if (view?.kind === 'search') return { name: say(lang, 'searchTitle'), path: '', signer: '', field: null, warnings: [] };
     const app = view?.app;
     if (!app) return null;
     const signer = app.signature === 'ok' && app.signer
@@ -325,25 +336,39 @@
    * Login rows, then one code row per login that has an authenticator
    * (§9.4). `kind` is what choosing the row asks Rust for. Rows that would
    * put nothing into the focused field are not listed.
+   *
+   * In the quick search a login row also says what Enter copies (`copy`: the
+   * password, or the user name when there is none) and what Shift+Enter
+   * copies (`alt`: the user name, when there is a password too).
    */
   function rows(lang, view, query) {
-    if (!view || (view.kind !== 'fill' && view.kind !== 'copy')) return [];
+    if (!view || (view.kind !== 'fill' && view.kind !== 'copy' && view.kind !== 'search')) return [];
     const l = pick(lang);
+    const searching = view.kind === 'search';
     const listed = (Array.isArray(view.rows) ? view.rows : []).filter((r) => matches(r, query));
     const base = (r) => ({ id: r.id, glyph: glyph(r.title), hue: r.hue, title: r.title || '' });
     const loginOk = (r) => {
       if (view.kind === 'copy' || view.field === 'password') return r.hasPassword === true;
       return r.hasPassword === true || !!r.username;
     };
-    const logins = listed.filter(loginOk).map((r) => ({
-      ...base(r),
-      kind: 'login',
-      sub: [r.warning ? ROW_WARNING[l][r.warning] : '', r.username].filter(Boolean).join(' · '),
-    }));
+    const logins = listed.filter(loginOk).map((r) => (searching
+      ? {
+        ...base(r),
+        kind: 'login',
+        sub: [r.username, r.host].filter(Boolean).join(' · '),
+        copy: r.hasPassword === true ? 'password' : 'username',
+        alt: r.hasPassword === true && r.username ? 'username' : null,
+      }
+      : {
+        ...base(r),
+        kind: 'login',
+        sub: [r.warning ? ROW_WARNING[l][r.warning] : '', r.username].filter(Boolean).join(' · '),
+      }));
     const codes = listed.filter((r) => r.hasTotp === true).map((r) => ({
       ...base(r),
       kind: 'totp',
       sub: [say(lang, 'totp'), r.username].filter(Boolean).join(' · '),
+      ...(searching ? { copy: 'totp', alt: null } : {}),
     }));
     return [...logins, ...codes];
   }

@@ -122,6 +122,32 @@ test('the search field narrows the rows by title, user name and host', () => {
   assert.equal(words.note('ja', v, 'nothing'), '見つかりませんでした');
 });
 
+test('the quick search lists every login with what Enter and Shift+Enter copy', () => {
+  const rows = [
+    row({ id: 'a', title: 'alpha', hasTotp: true }),
+    row({ id: 'u', title: 'User only', hasPassword: false, host: '' }),
+    row({ id: 'p', title: 'Password only', username: '' }),
+    row({ id: 'c', title: 'Code only', username: '', hasPassword: false, hasTotp: true, host: '' }),
+  ];
+  const v = view({ kind: 'search', app: null, field: null, passwordFieldFound: false, linkable: false, linked: 0, rows });
+  assert.deepEqual(plain(words.rows('ja', v, '')), [
+    { id: 'a', glyph: 'A', hue: 55, title: 'alpha', kind: 'login', sub: 'alice · example.com', copy: 'password', alt: 'username' },
+    { id: 'u', glyph: 'U', hue: 55, title: 'User only', kind: 'login', sub: 'alice', copy: 'username', alt: null },
+    { id: 'p', glyph: 'P', hue: 55, title: 'Password only', kind: 'login', sub: 'example.com', copy: 'password', alt: null },
+    { id: 'a', glyph: 'A', hue: 55, title: 'alpha', kind: 'totp', sub: '認証コード · alice', copy: 'totp', alt: null },
+    { id: 'c', glyph: 'C', hue: 55, title: 'Code only', kind: 'totp', sub: '認証コード', copy: 'totp', alt: null },
+  ]);
+  // Narrowed like any list; the header is only the window's name; nothing to explain above the rows.
+  assert.deepEqual(Array.from(words.rows('ja', v, 'password'), (r) => r.id), ['p']);
+  assert.equal(words.note('ja', v, ''), null);
+  assert.equal(words.note('ja', v, 'zzz'), '見つかりませんでした');
+  assert.equal(words.note('en', view({ kind: 'search', app: null, rows: [] }), ''), 'There are no logins');
+  assert.deepEqual(plain(words.header('ja', v)), { name: 'Akari で検索', path: '', signer: '', field: null, warnings: [] });
+  assert.equal(words.header('en', v).name, 'Search Akari');
+  // A notice or a result never has rows, whatever the window was opened for.
+  assert.deepEqual(plain(words.rows('ja', { ...v, kind: 'info' }, '')), []);
+});
+
 test('the note says what the list is, why nothing is filled, or what was filled', () => {
   const rows = [row({ id: 'a' })];
   assert.equal(words.note('ja', view({ rows, linked: 1 }), ''), null, 'linked logins: nothing to add');
@@ -220,7 +246,11 @@ test('the pinned menu is called with the options it has, and "link this app" is 
   const src = read('desktop', 'picker', 'picker-view.js');
   const call = /__akariMenuView\.render\(\{([\s\S]*?)\n    \}\);/.exec(src)?.[1] ?? '';
   const options = [...call.matchAll(/^\s{6}(\w+)[,:]/gm)].map((m) => m[1]);
-  assert.deepEqual(options.sort(), ['getHost', 'header', 'note', 'onClose', 'root', 'rows', 'search', 't']);
+  assert.deepEqual(options.sort(), ['altLabel', 'enterLabel', 'getHost', 'header', 'note', 'onClose', 'root', 'rows', 'search', 't']);
+  // The two labels the quick search sets, and the row's `alt` for Shift+Enter, are the pinned menu's own.
+  const menuView = read('vendor', 'akari', 'extension', 'src', 'content', 'menu-view.js');
+  assert.match(menuView, /enterLabel = null, altLabel = null/);
+  assert.match(menuView, /alt: typeof it\.alt === 'function' \? it\.alt : null/);
   assert.ok(!/\blink\s*:/.test(src), 'no link argument is sent yet');
   assert.match(read('src-tauri', 'src', 'appfill.rs'), /const LINK_THIS_APP: bool = false;/);
   // The Enter hint is relabelled through the menu's own `t`; the label it maps must exist in the menu.

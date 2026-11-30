@@ -10,11 +10,17 @@
 //!   the settings page (`shortcutError`).
 //! - The handler runs on Tauri's main thread (finding T-1). It only reads the
 //!   foreground window and the time and hands off to the coordinator thread.
+//!
+//! The quick search window has a second key (`searchShortcut`, `null` =
+//! [`DEFAULT_SEARCH_SHORTCUT`]), registered while `quickSearch` is on, under
+//! the same rules. The two are never the same key: the settings refuse that,
+//! and a clash stored by an older version is reported as [`SAME`] for the
+//! search key, which then stays unregistered.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use akari_store::{is_valid_shortcut, DesktopSettings, DEFAULT_SHORTCUT};
+use akari_store::{is_valid_shortcut, DesktopSettings, DEFAULT_SEARCH_SHORTCUT, DEFAULT_SHORTCUT};
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState};
 
@@ -26,6 +32,8 @@ use crate::testenv::{self, ShortcutOverride};
 pub const IN_USE: &str = "IN_USE";
 /// Any other failure.
 pub const FAILED: &str = "FAILED";
+/// The search key is the fill key.
+pub const SAME: &str = "SAME";
 
 /// Turns a shortcut in the spelling of `desktop.json` into the plugin's type.
 /// Only strings that pass [`is_valid_shortcut`] are accepted.
@@ -78,6 +86,32 @@ pub fn wanted(settings: &DesktopSettings, test: Option<&ShortcutOverride>) -> Op
         (None, Some(ShortcutOverride::Key(key))) => Some(key.clone()),
         (None, _) => Some(DEFAULT_SHORTCUT.to_owned()),
     }
+}
+
+/// The quick search key that should be registered, `None` for none, or
+/// [`SAME`] when it is the key that filling uses. Under any test override
+/// only a key chosen in the settings is used: tests never take the real
+/// default away from the person at the PC.
+pub fn wanted_search(settings: &DesktopSettings, test: Option<&ShortcutOverride>) -> Result<Option<String>, &'static str> {
+    if !settings.quick_search || test == Some(&ShortcutOverride::Off) {
+        return Ok(None);
+    }
+    let key = match (&settings.search_shortcut, test) {
+        (Some(chosen), _) => chosen.clone(),
+        (None, Some(_)) => return Ok(None),
+        (None, None) => DEFAULT_SEARCH_SHORTCUT.to_owned(),
+    };
+    if wanted(settings, test).as_deref() == Some(key.as_str()) {
+        return Err(SAME);
+    }
+    Ok(Some(key))
+}
+
+/// Which of the two keys was pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Fill,
+    Search,
 }
 
 /// Registers and unregisters keys. The real one talks to the plugin.
@@ -135,15 +169,75 @@ impl Shortcuts {
         }
     }
 
-    /// `shortcutError` for the settings page.
+    /// Nothing is registered, for `code`; the settings page is told.
+    pub fn refuse(&self, registrar: &dyn Registrar, code: &'static str) {
+        let mut inner = self.inner();
+        if let Some(old) = inner.registered.take() {
+            registrar.unregister(&old);
+        }
+        inner.error = Some(code);
+    }
+
+    /// `shortcutError` (or `searchShortcutError`) for the settings page.
     pub fn error(&self) -> Option<&'static str> {
         self.inner().error
+    }
+
+    /// This is the key registered here right now.
+    pub fn holds(&self, key: &str) -> bool {
+        self.inner().registered.as_deref() == Some(key)
+    }
+
+    /// The plugin's event is for the key registered here.
+    pub fn is(&self, shortcut: &Shortcut) -> bool {
+        self.inner().registered.as_deref().and_then(parse).is_some_and(|s| s.id() == shortcut.id())
     }
 
     #[cfg(test)]
     fn registered(&self) -> Option<String> {
         self.inner().registered.clone()
     }
+}
+
+/// Makes both registrations follow `settings` (the start, a switch turned on
+/// or off). Failures are kept for the settings page.
+pub fn follow_settings(fill: &Shortcuts, search: &Shortcuts, registrar: &dyn Registrar, settings: &DesktopSettings, test: Option<&ShortcutOverride>) {
+    fill.follow(registrar, wanted(settings, test).as_deref());
+    match wanted_search(settings, test) {
+        Ok(key) => search.follow(registrar, key.as_deref()),
+        Err(code) => search.refuse(registrar, code),
+    }
+}
+
+/// A change of one or both keys, made before the settings are saved. A key
+/// that moves from one shortcut to the other is let go of first. On `Err`
+/// both registrations are back to `before`.
+pub fn change_keys(
+    fill: &Shortcuts,
+    search: &Shortcuts,
+    registrar: &dyn Registrar,
+    before: &DesktopSettings,
+    next: &DesktopSettings,
+    test: Option<&ShortcutOverride>,
+) -> Result<(), &'static str> {
+    let fill_key = wanted(next, test);
+    let search_key = wanted_search(next, test).unwrap_or(None);
+    let fill_changes = wanted(before, test) != fill_key;
+    let search_changes = wanted_search(before, test).unwrap_or(None) != search_key;
+    if fill_changes && fill_key.as_deref().is_some_and(|k| search.holds(k)) {
+        search.follow(registrar, None);
+    }
+    if search_changes && search_key.as_deref().is_some_and(|k| fill.holds(k)) {
+        fill.follow(registrar, None);
+    }
+    let result = fill.apply(registrar, fill_key.as_deref()).and_then(|()| search.apply(registrar, search_key.as_deref()));
+    if result.is_err() {
+        // Both go, then both come back as they were (a swap may have let go of either).
+        fill.follow(registrar, None);
+        search.follow(registrar, None);
+        follow_settings(fill, search, registrar, before, test);
+    }
+    result
 }
 
 /// The plugin, as a [`Registrar`]. Each call is carried out on the main
@@ -172,19 +266,46 @@ impl<R: Runtime> Registrar for Plugin<'_, R> {
 
 /// What the plugin calls for every registered key. Main thread: no UI
 /// Automation, no window work, no waiting here.
-pub fn on_event(app: &AppHandle, _shortcut: &Shortcut, event: ShortcutEvent) {
+pub fn on_event(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
     // Pressed only; the release means nothing here (§12.3).
-    if event.state == ShortcutState::Pressed {
-        pressed(app);
+    if event.state != ShortcutState::Pressed {
+        return;
+    }
+    let Some(fill) = app.try_state::<std::sync::Arc<AppFill>>() else { return };
+    if fill.search_shortcuts.is(shortcut) {
+        pressed(app, Purpose::Search);
+    } else if fill.shortcuts.is(shortcut) {
+        pressed(app, Purpose::Fill);
     }
 }
 
-/// The whole of what happens on the main thread when the key is pressed.
-pub fn pressed(app: &AppHandle) {
+/// The whole of what happens on the main thread when a key is pressed.
+pub fn pressed(app: &AppHandle, purpose: Purpose) {
     // The foreground window can change at any moment, so it is read first.
     // Quiet tests never look at the windows of the person at the PC.
     let hwnd = if testenv::quiet() { None } else { picker::foreground() };
-    hand_off(app, hwnd);
+    match purpose {
+        Purpose::Fill => hand_off(app, hwnd),
+        // Only to find the monitor the person is working on: the quick search
+        // never looks into that window.
+        Purpose::Search => search_hand_off(app, hwnd),
+    }
+}
+
+/// The debug-only test hook (`--akari-test=search`).
+pub fn search_pressed_in_test(app: &AppHandle) {
+    search_hand_off(app, None);
+}
+
+fn search_hand_off(app: &AppHandle, hwnd: Option<akari_appfill::WindowId>) {
+    let pressed = Instant::now();
+    if testenv::quiet() {
+        let on_main = crate::MAIN_THREAD.get().is_some_and(|id| *id == std::thread::current().id());
+        eprintln!("[akari] search: handler on the main thread: {on_main}");
+    }
+    if let Some(fill) = app.try_state::<std::sync::Arc<AppFill>>() {
+        fill.send(Msg::Search { hwnd, pressed });
+    }
 }
 
 /// The debug-only test hook (`--akari-test=shortcut`): the same hand-off,
@@ -282,6 +403,90 @@ mod tests {
 
         fn unregister(&self, key: &str) {
             self.log.borrow_mut().push(format!("unregister {key}"));
+        }
+    }
+
+    #[test]
+    fn the_search_key_follows_its_own_settings() {
+        let on = DesktopSettings::default();
+        assert_eq!(wanted_search(&on, None), Ok(Some("Ctrl+Shift+F8".into())), "null means the default");
+        let chosen = DesktopSettings { search_shortcut: Some("Ctrl+Shift+F7".into()), ..on.clone() };
+        assert_eq!(wanted_search(&chosen, None), Ok(Some("Ctrl+Shift+F7".into())));
+        let off = DesktopSettings { quick_search: false, ..chosen.clone() };
+        assert_eq!(wanted_search(&off, None), Ok(None));
+        // Filling off does not switch the search off.
+        let no_fill = DesktopSettings { app_fill: false, ..on.clone() };
+        assert_eq!(wanted_search(&no_fill, None), Ok(Some("Ctrl+Shift+F8".into())));
+        // Tests: only a chosen key, never the real default.
+        let test_key = ShortcutOverride::Key("Ctrl+Shift+Alt+F24".into());
+        assert_eq!(wanted_search(&on, Some(&test_key)), Ok(None));
+        assert_eq!(wanted_search(&chosen, Some(&test_key)), Ok(Some("Ctrl+Shift+F7".into())));
+        assert_eq!(wanted_search(&chosen, Some(&ShortcutOverride::Off)), Ok(None));
+        // A clash stored by an older version: the search key is the one that gives way.
+        let clash = DesktopSettings { shortcut: Some("Ctrl+Shift+F8".into()), ..on.clone() };
+        assert_eq!(wanted_search(&clash, None), Err(SAME));
+        let clash_no_fill = DesktopSettings { app_fill: false, ..clash };
+        assert_eq!(wanted_search(&clash_no_fill, None), Ok(Some("Ctrl+Shift+F8".into())), "no clash while filling is off");
+    }
+
+    #[test]
+    fn both_keys_are_registered_and_a_clash_is_reported_for_the_search_key() {
+        let (fill, search, fake) = (Shortcuts::default(), Shortcuts::default(), Fake::default());
+        follow_settings(&fill, &search, &fake, &DesktopSettings::default(), None);
+        assert!(fill.holds("Ctrl+Shift+F9") && search.holds("Ctrl+Shift+F8"));
+        assert!(search.is(&parse("Ctrl+Shift+F8").unwrap()) && !search.is(&parse("Ctrl+Shift+F9").unwrap()));
+        let clash = DesktopSettings { shortcut: Some("Ctrl+Shift+F8".into()), ..DesktopSettings::default() };
+        follow_settings(&fill, &search, &fake, &clash, None);
+        assert_eq!((search.registered(), search.error()), (None, Some(SAME)));
+        assert!(fill.holds("Ctrl+Shift+F8"));
+    }
+
+    #[test]
+    fn swapping_the_two_keys_lets_go_of_the_moving_key_first() {
+        let before = DesktopSettings::default();
+        let swapped = DesktopSettings { shortcut: Some("Ctrl+Shift+F8".into()), search_shortcut: Some("Ctrl+Shift+F9".into()), ..before.clone() };
+        // Refuses a key that is registered twice, like Windows does.
+        let strict = Strict::default();
+        let (fill, search) = (Shortcuts::default(), Shortcuts::default());
+        follow_settings(&fill, &search, &strict, &before, None);
+        assert_eq!(change_keys(&fill, &search, &strict, &before, &swapped, None), Ok(()));
+        assert!(fill.holds("Ctrl+Shift+F8") && search.holds("Ctrl+Shift+F9"));
+        assert_eq!(strict.held.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_refused_key_change_puts_both_keys_back() {
+        let strict = Strict { taken: vec!["Ctrl+Shift+F7"], ..Strict::default() };
+        let (fill, search) = (Shortcuts::default(), Shortcuts::default());
+        let before = DesktopSettings::default();
+        follow_settings(&fill, &search, &strict, &before, None);
+        let next = DesktopSettings { shortcut: Some("Ctrl+Shift+F8".into()), search_shortcut: Some("Ctrl+Shift+F7".into()), ..before.clone() };
+        assert_eq!(change_keys(&fill, &search, &strict, &before, &next, None), Err(IN_USE));
+        assert!(fill.holds("Ctrl+Shift+F9") && search.holds("Ctrl+Shift+F8"), "as before");
+        let mut held = strict.held.borrow().clone();
+        held.sort();
+        assert_eq!(held, ["Ctrl+Shift+F8", "Ctrl+Shift+F9"]);
+    }
+
+    /// Like Windows: a key can be registered once; `taken` belong to another app.
+    #[derive(Default)]
+    struct Strict {
+        taken: Vec<&'static str>,
+        held: RefCell<Vec<String>>,
+    }
+
+    impl Registrar for Strict {
+        fn register(&self, key: &str) -> Result<(), &'static str> {
+            let mut held = self.held.borrow_mut();
+            if self.taken.contains(&key) || held.iter().any(|k| k == key) {
+                return Err(IN_USE);
+            }
+            held.push(key.to_owned());
+            Ok(())
+        }
+
+        fn unregister(&self, key: &str) {
+            self.held.borrow_mut().retain(|k| k != key);
         }
     }
 

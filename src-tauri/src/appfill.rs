@@ -29,6 +29,12 @@
 //!   its own rules below.
 //! - A panic in any call ends with the ticket revoked, the window gone and
 //!   the thread still running, so the next shortcut works.
+//!
+//! The quick search window is the same window and the same thread, from its
+//! own shortcut: `Coordinator::search` hands out a ticket with no target that
+//! allows copying only. Nothing about the app in front is read (its window
+//! only picks the monitor). The same key again closes it. The coordinator
+//! (and its UI Automation worker) is kept while either feature is on.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -85,6 +91,8 @@ pub enum Msg {
     Settings,
     /// The shortcut. `hwnd` is the foreground window read in the handler.
     Hotkey { hwnd: Option<WindowId>, pressed: Instant },
+    /// The quick search shortcut. `hwnd` only says which monitor to use.
+    Search { hwnd: Option<WindowId>, pressed: Instant },
     /// A data key appeared in the session.
     Unlocked,
     /// A lock (or sleep) revoked the ticket.
@@ -125,6 +133,8 @@ pub struct AppFill {
     picker_events: Mutex<Option<Channel<Value>>>,
     pub picker_gone: Destroyed,
     pub shortcuts: Shortcuts,
+    /// The quick search window's key.
+    pub search_shortcuts: Shortcuts,
 }
 
 fn forbidden() -> CmdError {
@@ -169,6 +179,7 @@ impl AppFill {
             picker_events: Mutex::new(None),
             picker_gone: Destroyed::default(),
             shortcuts: Shortcuts::default(),
+            search_shortcuts: Shortcuts::default(),
         };
         (Arc::new(fill), rx)
     }
@@ -372,6 +383,14 @@ pub fn lock_note_text(lang: Lang, app: Option<&str>) -> String {
     }
 }
 
+/// The lock note while the quick search waits for the unlock.
+pub fn search_lock_note_text(lang: Lang) -> String {
+    match lang {
+        Lang::Ja => "検索するには、ロックを解除してください".to_owned(),
+        Lang::En => "Unlock Akari to search".to_owned(),
+    }
+}
+
 /// The candidate window while it exists.
 struct PickerWin {
     window: WebviewWindow,
@@ -404,6 +423,12 @@ struct Worker {
     phase: Phase,
     /// The window that was in front at the last shortcut.
     target: Option<WindowId>,
+    /// The window is the quick search: placed high on the monitor of `near`.
+    searching: bool,
+    /// The window that was in front at the quick search's key (its rectangle).
+    near: Option<Rect>,
+    /// `appFill` and `quickSearch` as last seen, to notice one going off.
+    features: Option<(bool, bool)>,
 }
 
 /// Quiet tests read these lines. Codes only, never a title, a name or a value.
@@ -420,7 +445,8 @@ impl Worker {
 
     /// The coordinator, created at the first use.
     fn coordinator(&mut self) -> Option<Arc<Coordinator>> {
-        if !self.state().desktop_settings().app_fill {
+        let settings = self.state().desktop_settings();
+        if !settings.app_fill && !settings.quick_search {
             return None;
         }
         let mut slot = lock(&self.fill.coordinator);
@@ -451,17 +477,35 @@ impl Worker {
 
     fn settings_changed(&mut self) {
         let settings = self.state().desktop_settings();
-        let wanted = shortcut::wanted(&settings, testenv::shortcut_override().as_ref());
+        let test = testenv::shortcut_override();
+        let wanted = shortcut::wanted(&settings, test.as_ref());
+        let wanted_search = shortcut::wanted_search(&settings, test.as_ref()).unwrap_or(None);
         // Not the main thread: the plugin carries the call out there and this waits.
-        self.fill.shortcuts.follow(&shortcut::Plugin(&self.app), wanted.as_deref());
+        shortcut::follow_settings(&self.fill.shortcuts, &self.fill.search_shortcuts, &shortcut::Plugin(&self.app), &settings, test.as_ref());
+        // The id is what Windows passes with WM_HOTKEY; a test posts that message.
+        let id = |key: &Option<String>| key.as_deref().and_then(shortcut::parse).map_or(0, |s| s.id());
         trace(|| {
             let error = self.fill.shortcuts.error();
-            // The id is what Windows passes with WM_HOTKEY; a test posts that message.
-            let id = wanted.as_deref().and_then(shortcut::parse).map_or(0, |s| s.id());
-            format!("shortcut registered={} id={id} error={}", wanted.is_some() && error.is_none(), error.unwrap_or("-"))
+            format!("shortcut registered={} id={} error={}", wanted.is_some() && error.is_none(), id(&wanted), error.unwrap_or("-"))
         });
-        if !settings.app_fill {
+        trace(|| {
+            let error = self.fill.search_shortcuts.error();
+            format!("search key registered={} id={} error={}", wanted_search.is_some() && error.is_none(), id(&wanted_search), error.unwrap_or("-"))
+        });
+        let now = (settings.app_fill, settings.quick_search);
+        let switched_off = self.features.is_some_and(|(fill, search)| (fill && !now.0) || (search && !now.1));
+        self.features = Some(now);
+        if !now.0 && !now.1 {
             self.stop();
+        } else if switched_off {
+            // Whatever is open goes, whichever feature it belongs to; the one
+            // that is still on starts afresh at its key.
+            if let Some(coordinator) = self.fill.coordinator() {
+                coordinator.revoke(RevokeCause::Cancelled);
+                coordinator.picker_closed();
+            }
+            self.destroy_window();
+            self.end_unlock_wait();
         }
     }
 
@@ -510,12 +554,21 @@ impl Worker {
     fn place(&mut self, anchor: Option<Rect>) {
         let fallback = self.target.and_then(picker::window_rect);
         let Some(p) = self.picker.as_mut() else { return };
-        let near = anchor.or(fallback).map_or((0, 0), |r| (r.left, r.top));
+        let near = match (self.searching, self.near) {
+            // The middle of the window in front: a maximized one starts off its monitor.
+            (true, Some(r)) => (r.left + (r.right - r.left) / 2, r.top + (r.bottom - r.top) / 2),
+            (true, None) => picker::cursor().unwrap_or((0, 0)),
+            (false, _) => anchor.or(fallback).map_or((0, 0), |r| (r.left, r.top)),
+        };
         let Some(work) = picker::work_area(near.0, near.1) else { return };
         let Ok(size) = p.window.outer_size() else { return };
         let (width, height) = (size.width as i32, size.height as i32);
         let menu_height = p.menu_height.unwrap_or_else(|| picker::menu_max_height(height));
-        p.placement = picker::place(anchor, fallback, work, width, menu_height);
+        p.placement = if self.searching {
+            picker::place_search(work, width, menu_height)
+        } else {
+            picker::place(anchor, fallback, work, width, menu_height)
+        };
         p.anchor = anchor;
         p.work = Some(work);
         picker::move_to(&p.window, p.placement.x, p.placement.y);
@@ -600,14 +653,20 @@ impl Worker {
     // ---- the flow ---------------------------------------------------------
 
     fn hotkey(&mut self, hwnd: Option<WindowId>, pressed: Instant) {
+        if !self.state().desktop_settings().app_fill {
+            return;
+        }
         let Some(coordinator) = self.coordinator() else { return };
         // A notice or a result that is still up makes room for the new press.
-        // A live list stays: the coordinator ignores the press (§2.4).
-        let live = matches!(coordinator.view().map(|v| v.kind), Some(ViewKind::Fill | ViewKind::Copy));
+        // A live list stays (the quick search's too): the coordinator ignores
+        // the press (§2.4).
+        let live = matches!(coordinator.view().map(|v| v.kind), Some(ViewKind::Fill | ViewKind::Copy | ViewKind::Search));
         if self.picker.is_some() && !live {
             self.close_picker();
         }
         self.target = hwnd;
+        self.searching = false;
+        self.near = None;
         let locked = self.state().is_locked();
         let mut name = None;
         let mut building = None;
@@ -635,16 +694,67 @@ impl Worker {
                 self.present(&coordinator, view.kind, Some(pressed));
             }
             HotkeyOutcome::NeedsUnlock => {
-                // A window the `early` hook had built goes, unseen; the ticket stays.
-                self.destroy_window();
-                let main_was_shown = match self.phase {
-                    Phase::AwaitingUnlock { main_was_shown } => main_was_shown,
-                    Phase::Idle => self.app.state::<Arc<MainSeen>>().shown(),
-                };
-                self.phase = Phase::AwaitingUnlock { main_was_shown };
-                self.set_lock_note(Some(lock_note_text(self.state().lang(), name.as_deref())));
-                self.state().tell(Op::Open);
-                trace(|| "needs unlock".to_owned());
+                let note = lock_note_text(self.state().lang(), name.as_deref());
+                self.needs_unlock(note);
+            }
+        }
+    }
+
+    /// The lock screen comes to the front with `note`; the ticket waits.
+    fn needs_unlock(&mut self, note: String) {
+        // A window that was built ahead goes, unseen; the ticket stays.
+        self.destroy_window();
+        let main_was_shown = match self.phase {
+            Phase::AwaitingUnlock { main_was_shown } => main_was_shown,
+            Phase::Idle => self.app.state::<Arc<MainSeen>>().shown(),
+        };
+        self.phase = Phase::AwaitingUnlock { main_was_shown };
+        self.set_lock_note(Some(note));
+        self.state().tell(Op::Open);
+        trace(|| "needs unlock".to_owned());
+    }
+
+    /// The quick search key. The same key again closes the search; a fill
+    /// list that is up stays.
+    fn search(&mut self, hwnd: Option<WindowId>, pressed: Instant) {
+        if !self.state().desktop_settings().quick_search {
+            return;
+        }
+        let Some(coordinator) = self.coordinator() else { return };
+        if self.picker.is_some() {
+            match coordinator.view().map(|v| v.kind) {
+                Some(ViewKind::Search) => {
+                    trace(|| "search closed by its key".to_owned());
+                    return self.close_picker();
+                }
+                Some(ViewKind::Fill | ViewKind::Copy) => return trace(|| "search ignored".to_owned()),
+                _ => self.close_picker(),
+            }
+        }
+        self.target = None;
+        self.searching = true;
+        self.near = hwnd.and_then(picker::window_rect);
+        // The window is built beside the question to the vault. Hidden and
+        // without the focus, like the fill's: nothing is shown before the view.
+        let building = (!self.state().is_locked() && self.picker.is_none())
+            .then(|| {
+                let app = self.app.clone();
+                std::thread::Builder::new().name("akari-picker-build".into()).spawn(move || picker::build(&app)).ok()
+            })
+            .flatten();
+        let outcome = coordinator.search();
+        if let Some(Ok(Ok(window))) = building.map(|helper| helper.join()) {
+            self.adopt(window);
+        }
+        match outcome {
+            HotkeyOutcome::Ignored => trace(|| "search ignored".to_owned()),
+            HotkeyOutcome::Show(view) => {
+                self.end_unlock_wait();
+                self.present(&coordinator, view.kind, Some(pressed));
+            }
+            HotkeyOutcome::NeedsUnlock => {
+                let note = search_lock_note_text(self.state().lang());
+                self.needs_unlock(note);
             }
         }
     }
@@ -707,7 +817,7 @@ impl Worker {
         }
         let ticket_alive = coordinator.picker_focus_changed();
         let close = match coordinator.view().map(|v| v.kind) {
-            Some(ViewKind::Fill | ViewKind::Copy) => !ticket_alive,
+            Some(ViewKind::Fill | ViewKind::Copy | ViewKind::Search) => !ticket_alive,
             // No ticket to lose: a notice goes when the user turns away.
             Some(ViewKind::Info) => !foreground,
             // The target is in front on purpose; the timer closes it.
@@ -772,6 +882,7 @@ impl Worker {
         match msg {
             Msg::Settings => self.settings_changed(),
             Msg::Hotkey { hwnd, pressed } => self.hotkey(hwnd, pressed),
+            Msg::Search { hwnd, pressed } => self.search(hwnd, pressed),
             Msg::Unlocked => self.unlocked(),
             Msg::Revoked => self.revoked(),
             Msg::MainClosed => self.main_closed(),
@@ -848,7 +959,7 @@ impl Worker {
 /// Starts the coordinator thread.
 pub fn spawn(app: AppHandle, fill: Arc<AppFill>, queue: Receiver<Msg>) -> std::io::Result<()> {
     std::thread::Builder::new().name("akari-appfill".into()).spawn(move || {
-        Worker { app, fill, picker: None, phase: Phase::Idle, target: None }.run(queue);
+        Worker { app, fill, picker: None, phase: Phase::Idle, target: None, searching: false, near: None, features: None }.run(queue);
     })?;
     Ok(())
 }
@@ -966,5 +1077,7 @@ mod tests {
         let long = lock_note_text(Lang::En, Some(&"x".repeat(500)));
         assert_eq!(long.chars().count(), "Unlock Akari to fill ".chars().count() + NOTE_NAME_CHARS);
         assert_eq!(lock_note_text(Lang::En, Some("A\u{0}B\nC")), "Unlock Akari to fill ABC");
+        assert_eq!(search_lock_note_text(Lang::Ja), "検索するには、ロックを解除してください");
+        assert_eq!(search_lock_note_text(Lang::En), "Unlock Akari to search");
     }
 }

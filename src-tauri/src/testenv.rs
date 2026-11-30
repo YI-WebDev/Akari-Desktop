@@ -8,9 +8,9 @@
 //! | `AKARI_DESKTOP_E2E_QUIET=1` | window off-screen and never focused; message boxes go to stderr |
 //! | `AKARI_DESKTOP_RUN_KEY` | registry key used instead of the real `...\CurrentVersion\Run` |
 //! | `AKARI_DESKTOP_STRIP_ENV=1` | remove the `WEBVIEW2_*` variables like a release build does |
-//! | `AKARI_DESKTOP_SHORTCUT` | `off`: register no global shortcut; an allowed key: use it in place of the default Ctrl+Shift+F9 |
+//! | `AKARI_DESKTOP_SHORTCUT` | `off`: register no global shortcut; an allowed key: use it in place of the default Ctrl+Shift+F9. Either way the quick search registers only a key chosen in the settings, never its default Ctrl+Shift+F8 |
 //! | `--akari-test=open\|lock\|quit\|peek` | a second launch asks the running app to do what the tray menu does |
-//! | `--akari-test=shortcut\|relay` | a second launch asks the running app to act as if the shortcut was pressed, or to ask the vault for the index |
+//! | `--akari-test=shortcut\|search\|relay` | a second launch asks the running app to act as if the fill or the quick search shortcut was pressed, or to ask the vault for the index |
 //! | `--akari-test-window=<handle>` | with `--akari-test=shortcut`: the window to treat as the one in front (a test's own window) |
 
 use std::path::PathBuf;
@@ -95,6 +95,8 @@ pub enum Hook {
     /// Do what the shortcut's handler does. In quiet mode the handler does
     /// not look at the foreground window, so this ends in a notice.
     Shortcut,
+    /// Do what the quick search shortcut's handler does.
+    Search,
     /// Ask the vault in `main` for the index and write the outcome (no item
     /// data) to stderr.
     Relay,
@@ -117,6 +119,7 @@ fn parse_hook(args: &[String]) -> Option<Hook> {
         "quit" => Some(Hook::Quit),
         "peek" => Some(Hook::Peek),
         "shortcut" => Some(Hook::Shortcut),
+        "search" => Some(Hook::Search),
         "relay" => Some(Hook::Relay),
         _ => None,
     })
@@ -161,6 +164,7 @@ mod tests {
         assert_eq!(parse_hook(&args(&["akari.exe", "--akari-test=peek"])), Some(Hook::Peek));
         assert_eq!(parse_hook(&args(&["akari.exe", "--akari-test=shortcut"])), Some(Hook::Shortcut));
         assert_eq!(parse_hook(&args(&["akari.exe", "--akari-test=relay"])), Some(Hook::Relay));
+        assert_eq!(parse_hook(&args(&["akari.exe", "--akari-test=search"])), Some(Hook::Search));
         assert_eq!(parse_hook(&args(&["akari.exe", "--akari-test=format-disk"])), None);
         assert_eq!(parse_hook_window(&args(&["akari.exe", "--akari-test=shortcut", "--akari-test-window=67890"])), Some(67890));
         for bad in ["--akari-test-window=", "--akari-test-window=0", "--akari-test-window=0x1A", "--akari-test-window=abc"] {

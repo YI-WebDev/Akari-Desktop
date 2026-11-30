@@ -33,11 +33,15 @@ pub struct DesktopSettings {
     pub app_fill: bool,
     /// `None` means the default shortcut (docs/APP-FILL.md §12).
     pub shortcut: Option<String>,
+    /// The quick search window: its own shortcut, copying only.
+    pub quick_search: bool,
+    /// `None` means [`DEFAULT_SEARCH_SHORTCUT`].
+    pub search_shortcut: Option<String>,
 }
 
 impl Default for DesktopSettings {
     fn default() -> Self {
-        Self { lock_on_session_lock: true, lock_on_suspend: true, app_fill: true, shortcut: None }
+        Self { lock_on_session_lock: true, lock_on_suspend: true, app_fill: true, shortcut: None, quick_search: true, search_shortcut: None }
     }
 }
 
@@ -49,7 +53,25 @@ impl DesktopSettings {
             "lockOnSuspend": self.lock_on_suspend,
             "appFill": self.app_fill,
             "shortcut": self.shortcut,
+            "quickSearch": self.quick_search,
+            "searchShortcut": self.search_shortcut,
         })
+    }
+
+    /// The key for filling another app, with the default filled in.
+    pub fn fill_key(&self) -> &str {
+        self.shortcut.as_deref().unwrap_or(DEFAULT_SHORTCUT)
+    }
+
+    /// The key for the quick search window, with the default filled in.
+    pub fn search_key(&self) -> &str {
+        self.search_shortcut.as_deref().unwrap_or(DEFAULT_SEARCH_SHORTCUT)
+    }
+
+    /// The two shortcuts are the same key. Checked whether or not the
+    /// features are on, so switching one on never finds its key taken.
+    pub fn keys_clash(&self) -> bool {
+        self.fill_key() == self.search_key()
     }
 
     /// Lenient: unknown keys are ignored, bad values fall back to the default.
@@ -70,6 +92,21 @@ impl DesktopSettings {
                 out.shortcut = Some(s.to_owned());
             }
         }
+        if let Some(b) = obj.get("quickSearch").and_then(Value::as_bool) {
+            out.quick_search = b;
+        }
+        if let Some(s) = obj.get("searchShortcut").and_then(Value::as_str) {
+            if is_valid_shortcut(s) {
+                out.search_shortcut = Some(s.to_owned());
+            }
+        }
+        // A chosen search key that is the fill key goes back to the default.
+        // The fill key may still be the default search key (chosen before
+        // the search existed): that clash is left to the registration, which
+        // reports it on the settings page.
+        if out.search_shortcut.is_some() && out.keys_clash() {
+            out.search_shortcut = None;
+        }
         out
     }
 
@@ -82,17 +119,27 @@ impl DesktopSettings {
                 "lockOnSessionLock" => next.lock_on_session_lock = bool_of(value)?,
                 "lockOnSuspend" => next.lock_on_suspend = bool_of(value)?,
                 "appFill" => next.app_fill = bool_of(value)?,
-                "shortcut" => {
-                    next.shortcut = match value {
-                        Value::Null => None,
-                        Value::String(s) if is_valid_shortcut(s) => Some(s.clone()),
-                        _ => return Err(StoreError::InvalidValue("shortcut is not allowed")),
-                    }
-                }
+                "shortcut" => next.shortcut = shortcut_of(value)?,
+                "quickSearch" => next.quick_search = bool_of(value)?,
+                "searchShortcut" => next.search_shortcut = shortcut_of(value)?,
                 _ => return Err(StoreError::InvalidValue("unknown or invalid setting")),
             }
         }
+        // Only a patch that changes a key is held to it: a clash that is
+        // already stored must not block every other setting.
+        let keys_change = next.shortcut != self.shortcut || next.search_shortcut != self.search_shortcut;
+        if keys_change && next.keys_clash() {
+            return Err(StoreError::SameShortcut);
+        }
         Ok(next)
+    }
+}
+
+fn shortcut_of(v: &Value) -> Result<Option<String>, StoreError> {
+    match v {
+        Value::Null => Ok(None),
+        Value::String(s) if is_valid_shortcut(s) => Ok(Some(s.clone())),
+        _ => Err(StoreError::InvalidValue("shortcut is not allowed")),
     }
 }
 
@@ -102,6 +149,9 @@ fn bool_of(v: &Value) -> Result<bool, StoreError> {
 
 /// The shortcut used when `shortcut` is `null` (docs/APP-FILL.md §12.2).
 pub const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+F9";
+/// The quick search window's shortcut when `searchShortcut` is `null`: the
+/// key next to the fill key, under the same rule.
+pub const DEFAULT_SEARCH_SHORTCUT: &str = "Ctrl+Shift+F8";
 
 /// Shortcut rule (docs/APP-FILL.md §12.1, §12.4), in one canonical spelling:
 /// modifiers in the order Ctrl, Shift, Alt, each at most once, then one key.
@@ -226,8 +276,50 @@ mod tests {
         assert_eq!(f.get(), Ok(DesktopSettings::default()));
         assert_eq!(
             DesktopSettings::default().to_value(),
-            json!({ "version": 1, "lockOnSessionLock": true, "lockOnSuspend": true, "appFill": true, "shortcut": null })
+            json!({
+                "version": 1, "lockOnSessionLock": true, "lockOnSuspend": true, "appFill": true, "shortcut": null,
+                "quickSearch": true, "searchShortcut": null,
+            })
         );
+        assert!(is_valid_shortcut(DEFAULT_SEARCH_SHORTCUT));
+        assert!(!DesktopSettings::default().keys_clash());
+    }
+
+    #[test]
+    fn the_search_key_is_its_own_setting_and_never_the_fill_key() {
+        let dir = TempDir::new("desk-search");
+        let f = DesktopSettingsFile::new(&dir.0);
+        let s = f.set(&patch(json!({ "quickSearch": false, "searchShortcut": "Ctrl+Shift+F7" }))).unwrap();
+        assert_eq!((s.quick_search, s.search_key()), (false, "Ctrl+Shift+F7"));
+        // The same key as the other shortcut, either way round, default or chosen.
+        for bad in [
+            json!({ "searchShortcut": "Ctrl+Shift+F9" }),
+            json!({ "shortcut": "Ctrl+Shift+F7" }),
+            json!({ "shortcut": "Ctrl+Shift+F10", "searchShortcut": "Ctrl+Shift+F10" }),
+        ] {
+            assert_eq!(f.set(&patch(bad.clone())), Err(StoreError::SameShortcut), "{bad}");
+        }
+        assert_eq!(f.get().unwrap().search_key(), "Ctrl+Shift+F7", "nothing written");
+        // Swapping both in one patch is fine.
+        let swapped = f.set(&patch(json!({ "shortcut": "Ctrl+Shift+F7", "searchShortcut": "Ctrl+Shift+F9" }))).unwrap();
+        assert_eq!((swapped.fill_key(), swapped.search_key()), ("Ctrl+Shift+F7", "Ctrl+Shift+F9"));
+        assert_eq!(StoreError::SameShortcut.code(), "SHORTCUT_SAME");
+    }
+
+    #[test]
+    fn a_stored_clash_does_not_block_other_settings() {
+        // A fill key chosen before the search existed, on the search's default key.
+        let dir = TempDir::new("desk-clash");
+        fs::write(dir.0.join(DESKTOP_FILE_NAME), br#"{"rev":1,"value":{"version":1,"shortcut":"Ctrl+Shift+F8"}}"#).unwrap();
+        let f = DesktopSettingsFile::new(&dir.0);
+        assert!(f.get().unwrap().keys_clash());
+        assert!(f.set(&patch(json!({ "lockOnSuspend": false }))).is_ok());
+        // Moving the search key away mends it.
+        let mended = f.set(&patch(json!({ "searchShortcut": "Ctrl+Shift+F7" }))).unwrap();
+        assert!(!mended.keys_clash());
+        // A stored chosen search key that is the fill key reads as the default.
+        fs::write(dir.0.join(DESKTOP_FILE_NAME), br#"{"rev":1,"value":{"version":1,"searchShortcut":"Ctrl+Shift+F9"}}"#).unwrap();
+        assert_eq!(f.get().unwrap().search_shortcut, None);
     }
 
     #[test]
@@ -256,6 +348,8 @@ mod tests {
             json!({ "lockOnSuspend": false, "shortcut": "Ctrl+Shift+L" }),
             json!({ "shortcut": 5 }),
             json!({ "version": 2 }),
+            json!({ "quickSearch": "yes" }),
+            json!({ "searchShortcut": "Ctrl+V" }),
         ] {
             assert!(matches!(f.set(&patch(bad.clone())), Err(StoreError::InvalidValue(_))), "{bad}");
         }
@@ -267,11 +361,14 @@ mod tests {
         let dir = TempDir::new("desk-read");
         fs::write(
             dir.0.join(DESKTOP_FILE_NAME),
-            br#"{"rev":3,"value":{"version":9,"lockOnSessionLock":false,"lockOnSuspend":"x","appFill":false,"shortcut":"Win+A","future":1}}"#,
+            br#"{"rev":3,"value":{"version":9,"lockOnSessionLock":false,"lockOnSuspend":"x","appFill":false,"shortcut":"Win+A","quickSearch":0,"searchShortcut":"Ctrl+C","future":1}}"#,
         )
         .unwrap();
         let s = DesktopSettingsFile::new(&dir.0).get().unwrap();
-        assert_eq!(s, DesktopSettings { lock_on_session_lock: false, lock_on_suspend: true, app_fill: false, shortcut: None });
+        assert_eq!(
+            s,
+            DesktopSettings { lock_on_session_lock: false, lock_on_suspend: true, app_fill: false, shortcut: None, quick_search: true, search_shortcut: None }
+        );
     }
 
     #[test]
