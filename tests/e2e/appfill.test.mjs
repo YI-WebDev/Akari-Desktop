@@ -22,7 +22,7 @@
 // real foreground window (a choice only counts after it has been in front for
 // half a second) and a real key press: choosing a row, the fill itself, a
 // copy that goes through, and where the window appears. Those are the manual
-// checks in the README. In quiet mode the shortcut's handler does not look
+// checks in TESTING.md. In quiet mode the shortcut's handler does not look
 // at the foreground window: a press ends in the notice "no window", unless
 // the test names its own window (which UI Automation is never asked about).
 
