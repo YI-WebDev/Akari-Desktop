@@ -403,9 +403,9 @@ test('desktop wording (Akari U2) and the Desktop page in the settings sheet (U1 
   await row.click();
   await page.waitForSelector('#hostPage .set-group', { timeout: 15000 });
   assert.equal(await page.locator('#setTitle').textContent(), 'デスクトップ');
-  assert.equal(await page.locator('#hostPage .set-group').count(), 4);
-  assert.equal(await page.locator('#hostPage .kbd').textContent(), 'Ctrl+Shift+F9', 'the default key; the test registers none (AKARI_DESKTOP_SHORTCUT=off)');
-  assert.equal(await page.locator('#hostPage input.field').count(), 1, 'the field that takes a new key');
+  assert.equal(await page.locator('#hostPage .set-group').count(), 5, 'fill, quick search, lock, start, shortcuts');
+  assert.deepEqual(await page.locator('#hostPage .kbd').allTextContents(), ['Ctrl+Shift+F9', 'Ctrl+Shift+F8'], 'the default keys (fill, quick search); the test registers none (AKARI_DESKTOP_SHORTCUT=off)');
+  assert.equal(await page.locator('#hostPage input.field').count(), 2, 'one field per key that takes a new key');
   const fill = page.locator('#hostPage .chips').first();
   assert.equal(await fill.locator('[aria-checked="true"]').textContent(), 'オン');
   await fill.locator('button', { hasText: 'オフ' }).click();
@@ -416,13 +416,14 @@ test('desktop wording (Akari U2) and the Desktop page in the settings sheet (U1 
   assert.equal(JSON.parse(readFileSync(join(dataDir, 'desktop.json'), 'utf8')).value.appFill, true);
   // Arrow keys switch On/Off; Alt+Left on a toggle only goes back and changes nothing.
   const desktopJson = () => JSON.parse(readFileSync(join(dataDir, 'desktop.json'), 'utf8')).value;
-  const lockRow = page.locator('#hostPage .chips').nth(1);
+  // The switches in order: fill, quick search, Windows lock, sleep, start at sign-in.
+  const lockRow = page.locator('#hostPage .chips').nth(2);
   await lockRow.locator('[aria-checked="true"]').focus();
   await page.keyboard.press('ArrowRight');
-  await page.waitForFunction(() => document.querySelectorAll('#hostPage .chips')[1].querySelector('[aria-checked="true"]')?.textContent === 'オフ');
+  await page.waitForFunction(() => document.querySelectorAll('#hostPage .chips')[2].querySelector('[aria-checked="true"]')?.textContent === 'オフ');
   assert.equal(desktopJson().lockOnSessionLock, false, 'ArrowRight saved Off');
   await page.keyboard.press('ArrowLeft');
-  await page.waitForFunction(() => document.querySelectorAll('#hostPage .chips')[1].querySelector('[aria-checked="true"]')?.textContent === 'オン');
+  await page.waitForFunction(() => document.querySelectorAll('#hostPage .chips')[2].querySelector('[aria-checked="true"]')?.textContent === 'オン');
   assert.equal(desktopJson().lockOnSessionLock, true, 'ArrowLeft saved On');
   const before = JSON.stringify(desktopJson());
   await page.keyboard.press('Alt+ArrowLeft');

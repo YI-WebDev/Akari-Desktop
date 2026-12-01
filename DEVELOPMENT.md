@@ -140,8 +140,8 @@ node scripts/update-akari.mjs origin/main
 
 submodule を進めて、変わったファイルと見直す場所を出します。コミットはしません。ビルドとテストを通してから、`vendor/akari` をコミットしてください。
 
-- Akari 側の変更は Akari の main に入っています（YI-WebDev/Akari の PR #30〜#34 と、フェーズ 4 の #35・#36）。
-- `vendor/akari` は #36 のマージの commit（`23909d1`）に固定しています。
+- Akari 側の変更は Akari の main に入っています（YI-WebDev/Akari の PR #30〜#34、フェーズ 4 の #35・#36、マスターパスワードを任意にする #37）。
+- `vendor/akari` は #37 のマージの commit（`471314c`）に固定しています。
 - #36 の候補ウィンドウ用の部品のうち、`Shift+Enter` はクイック検索でだけ使っています。紐付けのチェックボックスは、まだ使っていません。
 
 ## Tauri のプラグイン

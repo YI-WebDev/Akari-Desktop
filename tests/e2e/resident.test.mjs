@@ -473,7 +473,7 @@ test('start at sign-in: the switch writes and removes the Run value (in the test
   await page.waitForSelector('#setSheet.open');
   await page.locator('#hostOpen').click();
   await page.waitForSelector('#hostPage .set-group', { timeout: 15000 });
-  assert.equal(await page.locator('#hostPage .set-group').count(), 4);
+  assert.equal(await page.locator('#hostPage .set-group').count(), 5, 'fill, quick search, lock, start, shortcuts');
   const row = page.locator('#hostPage .set-row', { hasText: 'サインイン時に起動' });
   assert.equal(await row.count(), 1);
   const chips = row.locator('.chips');
