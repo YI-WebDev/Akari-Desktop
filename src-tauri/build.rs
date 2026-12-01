@@ -1,8 +1,7 @@
 // Declares the app's own commands so tauri-build generates `allow-<command>`
 // permissions for them. Capabilities then grant them per window
 // (capabilities/main.json, capabilities/picker.json; both are listed in
-// tauri.conf.json, which names its capabilities explicitly). See
-// docs/ARCHITECTURE.md §5.1.
+// tauri.conf.json, which names its capabilities explicitly).
 fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
