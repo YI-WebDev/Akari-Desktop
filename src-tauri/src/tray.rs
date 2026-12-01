@@ -19,9 +19,10 @@ const QUIT_ID: &str = "quit";
 
 /// "Lock" can be chosen while there is something to lock: a data key in the
 /// session, or `keep.bin` ("never lock": the next start opens without a
-/// password).
-pub fn lock_enabled(has_session_key: bool, has_keep_file: bool) -> bool {
-    has_session_key || has_keep_file
+/// password). Never for a vault without a master password: it opens again
+/// at once, so "Lock" would do nothing.
+pub fn lock_enabled(has_session_key: bool, has_keep_file: bool, passwordless: bool) -> bool {
+    !passwordless && (has_session_key || has_keep_file)
 }
 
 /// What a menu item does.
@@ -94,10 +95,11 @@ mod tests {
 
     #[test]
     fn lock_is_offered_only_when_there_is_something_to_lock() {
-        assert!(!lock_enabled(false, false), "locked: no key in memory and no keep.bin");
-        assert!(lock_enabled(true, false), "unlocked");
-        assert!(lock_enabled(false, true), "never-lock: opens without a password until locked");
-        assert!(lock_enabled(true, true));
+        assert!(!lock_enabled(false, false, false), "locked: no key in memory and no keep.bin");
+        assert!(lock_enabled(true, false, false), "unlocked");
+        assert!(lock_enabled(false, true, false), "never-lock: opens without a password until locked");
+        assert!(lock_enabled(true, true, false));
+        assert!(!lock_enabled(true, true, true), "no master password: nothing a lock would keep shut");
     }
 
     #[test]

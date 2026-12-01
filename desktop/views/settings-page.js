@@ -14,6 +14,7 @@
 import { h, clear } from '../../src/popup/views/dom.js';
 import { toastError } from '../../src/popup/views/toast.js';
 import { getLocale } from '../../src/shared/i18n.js';
+import { S } from '../../src/popup/state.js';
 import { autostartGet, autostartSet, desktopSettingsGet, desktopSettingsSet } from '../shim/ipc.js';
 import { DEFAULT_SEARCH_SHORTCUT, DEFAULT_SHORTCUT, isValidShortcut, shortcutFromEvent } from './shortcut-rule.js';
 
@@ -35,6 +36,7 @@ const TEXT = {
     suspend: 'スリープ',
     suspendOn: 'スリープや休止状態に入ると、Akari もロックします',
     suspendOff: 'スリープしても、Akari はひらいたままです',
+    lockNone: 'マスターパスワードがないので、いまは何もしません。マスターパスワードを設定すると働きます',
     startHead: '起動',
     start: 'サインイン時に起動',
     startOn: 'Windows にサインインすると、Akari が起動します。ウィンドウは出さず、通知領域（トレイ）に入ります',
@@ -78,6 +80,7 @@ const TEXT = {
     suspend: 'Sleep',
     suspendOn: 'Akari locks when the PC sleeps or hibernates',
     suspendOff: 'Akari stays unlocked when the PC sleeps',
+    lockNone: 'Does nothing while there is no master password. Takes effect once you set one',
     startHead: 'Startup',
     start: 'Start at sign-in',
     startOn: 'Akari starts when you sign in to Windows. It opens no window and stays in the notification area (tray)',
@@ -160,7 +163,10 @@ export async function renderSettingsPage(container) {
         b.setAttribute('aria-checked', String(checked));
         b.tabIndex = checked ? 0 : -1;
       });
-      hint.textContent = say(values[spec.key] ? spec.on : spec.off);
+      // Without a master password nothing locks: a switch that is on waits until one is set.
+      // Off already says the truth ("stays unlocked").
+      const on = values[spec.key];
+      hint.textContent = say(spec.group === 'lock' && S.passwordless && on ? 'lockNone' : on ? spec.on : spec.off);
       if (note) {
         note.textContent = autostartNote || (autostart.disabledByWindows ? say('startBlocked') : '');
         note.hidden = !note.textContent;

@@ -57,7 +57,7 @@ const send = (msg) => page.evaluate((m) => chrome.runtime.sendMessage(m), msg);
 /** The vault is still unlocked (an earlier step must not have locked it). */
 async function assertUnlocked(where) {
   const st = await send({ type: 'vault/status' });
-  assert.deepEqual(st?.data, { initialized: true, locked: false }, `${where}: ${JSON.stringify(st)}`);
+  assert.deepEqual(st?.data, { initialized: true, locked: false, passwordless: false }, `${where}: ${JSON.stringify(st)}`);
 }
 const invoke = (cmd, args) => page.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [cmd, args]);
 

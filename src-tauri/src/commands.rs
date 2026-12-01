@@ -5,10 +5,11 @@
 //! contain stored values.
 
 use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
-use akari_store::{DesktopSettings, DesktopSettingsFile, KeepFile, Store, StoreError, SETTINGS_KEY};
+use akari_store::{DesktopSettings, DesktopSettingsFile, KeepFile, Store, StoreError, SETTINGS_KEY, VAULT_KEY};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tauri::ipc::{Channel, InvokeBody, Request};
@@ -160,6 +161,14 @@ pub struct AppState {
     lifecycle: OnceLock<Sender<Op>>,
     /// Hears about every lock and unlock (appfill.rs). Not set in unit tests.
     watch: OnceLock<Box<dyn Fn(VaultEvent) + Send + Sync>>,
+    /// The vault has no master password (`passwordless: true` on the record
+    /// in `akari.vault`): the page opens it without asking, so it never locks.
+    passwordless: AtomicBool,
+}
+
+/// The record in `akari.vault` is one without a master password.
+fn is_passwordless_record(record: Option<&Value>) -> bool {
+    record.and_then(|r| r.get("passwordless")) == Some(&Value::Bool(true))
 }
 
 impl AppState {
@@ -175,9 +184,23 @@ impl AppState {
             settings: Mutex::new(SettingsCache::from_stored(None, DesktopSettings::default())),
             lifecycle: OnceLock::new(),
             watch: OnceLock::new(),
+            passwordless: AtomicBool::new(false),
         };
         state.refresh_settings();
+        state.refresh_passwordless();
         state
+    }
+
+    /// Reads whether the vault has a master password from `akari.vault`.
+    /// Called at start and after the vault is replaced by a migration.
+    pub fn refresh_passwordless(&self) {
+        let stored = lock(&self.store).get(&[VAULT_KEY.to_owned()]).ok();
+        self.passwordless.store(is_passwordless_record(stored.as_ref().and_then(|m| m.get(VAULT_KEY))), Ordering::SeqCst);
+    }
+
+    /// The vault has no master password, so there is nothing to lock.
+    pub fn passwordless(&self) -> bool {
+        self.passwordless.load(Ordering::SeqCst)
     }
 
     /// Connects the watcher of locks and unlocks. It is called on whatever
@@ -254,14 +277,15 @@ impl AppState {
         lang::resolve(lock(&self.settings).language.as_deref(), lang::windows_is_japanese())
     }
 
-    /// Akari's auto-lock is "never".
+    /// Akari's auto-lock is "never", or the vault has no master password.
     pub fn never_lock(&self) -> bool {
-        lock(&self.settings).never_lock
+        lock(&self.settings).never_lock || self.passwordless()
     }
 
     pub fn lock_policy(&self) -> LockPolicy {
+        let never_lock = self.never_lock();
         let s = lock(&self.settings);
-        LockPolicy { never_lock: s.never_lock, on_session_lock: s.desktop.lock_on_session_lock, on_suspend: s.desktop.lock_on_suspend }
+        LockPolicy { never_lock, on_session_lock: s.desktop.lock_on_session_lock, on_suspend: s.desktop.lock_on_suspend }
     }
 
     /// The session holds a data key.
@@ -276,8 +300,12 @@ impl AppState {
 
     /// Rust's notion of "locked": no data key in the session **and** no
     /// `keep.bin`. A missing session alone is not locked: with `keep.bin` the
-    /// next page opens without the master password (finding G-1).
+    /// next page opens without the master password (finding G-1). A vault
+    /// without a master password is never locked: the page opens it as is.
     pub fn is_locked(&self) -> bool {
+        if self.passwordless() {
+            return false;
+        }
         let session = lock(&self.session);
         !session.has_dek() && !lock(&self.keep).path().is_file()
     }
@@ -343,7 +371,7 @@ impl AppState {
     /// unlock in between. For destroying a hidden `main`.
     pub fn block_page_if_locked(&self) -> bool {
         let mut session = lock(&self.session);
-        if session.has_dek() || lock(&self.keep).path().is_file() {
+        if self.passwordless() || session.has_dek() || lock(&self.keep).path().is_file() {
             return false;
         }
         session.block();
@@ -425,6 +453,14 @@ impl AppState {
         self.wipe_session();
     }
 
+    /// `akari.vault` was written or removed. Only a change between "with" and
+    /// "without a master password" matters here: the tray's "Lock" follows.
+    fn vault_changed(&self, passwordless: bool) {
+        if self.passwordless.swap(passwordless, Ordering::SeqCst) != passwordless {
+            self.tell(Op::Changed);
+        }
+    }
+
     /// `akari.settings` was written or removed: Rust's copy and the tray
     /// menu's language follow.
     fn settings_changed(&self) {
@@ -497,9 +533,13 @@ pub async fn storage_set<R: Runtime>(
     expected_rev: Option<u64>,
 ) -> CmdResult<SetResult> {
     require_main(&webview)?;
+    let passwordless = (key == VAULT_KEY).then(|| is_passwordless_record(Some(&value)));
     let rev = lock(&state.store).set(&key, value, expected_rev)?;
     if key == SETTINGS_KEY {
         state.settings_changed();
+    }
+    if let Some(passwordless) = passwordless {
+        state.vault_changed(passwordless);
     }
     Ok(SetResult { rev })
 }
@@ -510,6 +550,9 @@ pub async fn storage_remove<R: Runtime>(webview: Webview<R>, state: State<'_, Ap
     lock(&state.store).remove(&keys)?;
     if keys.iter().any(|k| k == SETTINGS_KEY) {
         state.settings_changed();
+    }
+    if keys.iter().any(|k| k == VAULT_KEY) {
+        state.vault_changed(false);
     }
     Ok(())
 }
@@ -816,8 +859,12 @@ pub async fn migrate_adopt<R: Runtime>(
     attachments: Map<String, Value>,
 ) -> CmdResult<MigrateResult> {
     require_main(&webview)?;
-    let mut store = lock(&state.store);
-    let skipped = akari_store::migrate::adopt(store.as_mut(), record, attachments)?;
+    let skipped = {
+        let mut store = lock(&state.store);
+        akari_store::migrate::adopt(store.as_mut(), record, attachments)?
+    };
+    state.refresh_passwordless();
+    state.tell(Op::Changed);
     Ok(MigrateResult { skipped })
 }
 
@@ -1055,6 +1102,29 @@ mod tests {
         lock(&state.session).remove(SESSION_KEY).unwrap();
         assert!(state.block_page_if_locked(), "locked: shut out, then destroyed");
         assert!(state.page_is_blocked());
+    }
+
+    #[test]
+    fn a_vault_without_a_master_password_is_never_locked() {
+        let t = test_state("passwordless");
+        let state = &t.state;
+        assert!(!state.passwordless() && state.is_locked());
+        let record = serde_json::json!({ "version": 1, "passwordless": true });
+        lock(&state.store).set(VAULT_KEY, record.clone(), None).unwrap();
+        assert!(!state.passwordless(), "read once at start and kept in memory");
+        state.refresh_passwordless();
+        assert!(state.passwordless());
+        assert!(!state.is_locked(), "nothing in the session or keep.bin, but the page opens it as is");
+        assert!(!state.block_page_if_locked(), "the hidden page stays");
+        assert!(state.never_lock() && state.lock_policy().never_lock, "Windows locking and sleep leave it alone");
+        let reopened = AppState::new(Box::new(akari_store::FileStore::open(&t.dir).unwrap()), KeepFile::new(&t.dir), DesktopSettingsFile::new(&t.dir));
+        assert!(reopened.passwordless(), "a new start reads it from akari.vault");
+
+        state.vault_changed(false);
+        assert!(!state.passwordless() && state.is_locked() && !state.never_lock(), "a master password was set");
+        assert!(is_passwordless_record(Some(&record)));
+        assert!(!is_passwordless_record(Some(&serde_json::json!({ "passwordless": "true" }))));
+        assert!(!is_passwordless_record(None));
     }
 
     #[test]
