@@ -29,6 +29,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
+      # Byte-for-byte checks (build-frontend.mjs) need the files as committed, not with CRLF line endings.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           submodules: true
@@ -47,6 +49,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
+      # Byte-for-byte checks (build-frontend.mjs) need the files as committed, not with CRLF line endings.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           submodules: true
@@ -78,6 +82,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
+      # Byte-for-byte checks (build-frontend.mjs) need the files as committed, not with CRLF line endings.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -97,6 +103,8 @@ jobs:
     timeout-minutes: 20
     continue-on-error: true
     steps:
+      # Byte-for-byte checks (build-frontend.mjs) need the files as committed, not with CRLF line endings.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           submodules: true
