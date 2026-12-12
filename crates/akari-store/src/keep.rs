@@ -10,6 +10,9 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -114,14 +117,25 @@ mod dpapi {
 }
 
 /// The keep file in the data folder.
+/// How often a lock tries to delete `keep.bin` before giving up, and the wait before each retry (times the
+/// attempt). Windows can refuse a delete for a moment while another process (an antivirus scan, an indexer)
+/// has the file open.
+const REMOVE_ATTEMPTS: u32 = 3;
+const REMOVE_RETRY_DELAY: Duration = Duration::from_millis(50);
+
 pub struct KeepFile {
     path: PathBuf,
     entropy: &'static [u8],
+    /// Set when `keep.bin` could not be deleted: the file is still on disk but must not open the vault
+    /// any more in this run (SECURITY-INVARIANTS.md S-5). Cleared once the file is gone or written anew.
+    revoked: AtomicBool,
+    /// `fs::remove_file`; a test puts a failing one here.
+    remove_file: fn(&Path) -> io::Result<()>,
 }
 
 impl KeepFile {
     pub fn new(dir: impl AsRef<Path>) -> Self {
-        Self { path: dir.as_ref().join(KEEP_FILE_NAME), entropy: ENTROPY }
+        Self { path: dir.as_ref().join(KEEP_FILE_NAME), entropy: ENTROPY, revoked: AtomicBool::new(false), remove_file: |p| fs::remove_file(p) }
     }
 
     pub fn path(&self) -> &Path {
@@ -130,7 +144,22 @@ impl KeepFile {
 
     /// The kept key, or `None` if there is none or it cannot be opened (other
     /// PC, other user, damaged file). A file that cannot be opened is removed.
+    /// A `keep.bin` that opens the vault: on disk and not revoked by a lock that could not delete it.
+    pub fn is_present(&self) -> bool {
+        !self.revoked.load(Ordering::SeqCst) && self.path.is_file()
+    }
+
+    /// A lock could not delete `keep.bin`, and it is revoked for this run.
+    pub fn is_revoked(&self) -> bool {
+        self.revoked.load(Ordering::SeqCst)
+    }
+
     pub fn get(&self) -> Result<Option<Dek>, StoreError> {
+        if self.is_revoked() {
+            // Try again to delete it; either way it does not open the vault.
+            let _ = self.remove();
+            return Ok(None);
+        }
         let meta = match fs::metadata(&self.path) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -150,17 +179,31 @@ impl KeepFile {
 
     pub fn set(&self, dek: &[u8; 32]) -> Result<(), StoreError> {
         let sealed = dpapi::protect(&seal_plain(dek), self.entropy).map_err(|_| StoreError::Io)?;
-        write_atomic(&self.path, &sealed).map_err(|_| StoreError::Io)
+        write_atomic(&self.path, &sealed).map_err(|_| StoreError::Io)?;
+        self.revoked.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
+    /// Deletes `keep.bin`, retrying a refused delete a few times. If it still cannot be deleted the file is
+    /// revoked (see [`Self::is_present`]) and the error is returned, so the caller can say so.
     pub fn remove(&self) -> Result<(), StoreError> {
-        match fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            // A folder in the way is not a key; leave it to the user.
-            Err(_) if self.path.is_dir() => Ok(()),
-            Err(_) => Err(StoreError::Io),
+        for attempt in 1..=REMOVE_ATTEMPTS {
+            match (self.remove_file)(&self.path) {
+                Ok(()) => return self.gone(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.gone(),
+                // A folder in the way is not a key; leave it to the user.
+                Err(_) if self.path.is_dir() => return self.gone(),
+                Err(_) if attempt < REMOVE_ATTEMPTS => thread::sleep(REMOVE_RETRY_DELAY * attempt),
+                Err(_) => {}
+            }
         }
+        self.revoked.store(true, Ordering::SeqCst);
+        Err(StoreError::Io)
+    }
+
+    fn gone(&self) -> Result<(), StoreError> {
+        self.revoked.store(false, Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -185,6 +228,84 @@ mod tests {
         assert!(open_plain(&plain[..67]).is_none(), "short");
     }
 
+    use std::sync::atomic::AtomicU32;
+
+    fn with_remover(dir: &Path, remove_file: fn(&Path) -> io::Result<()>) -> KeepFile {
+        KeepFile { remove_file, ..KeepFile::new(dir) }
+    }
+
+    fn denied() -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, "injected: the file is in use")
+    }
+
+    #[test]
+    fn a_keep_file_that_cannot_be_deleted_is_revoked_and_never_opens() {
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        let dir = TempDir::new("keepstuck");
+        let keep = with_remover(&dir.0, |_| {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Err(denied())
+        });
+        fs::write(keep.path(), b"sealed key stand-in").unwrap();
+        assert!(keep.is_present());
+
+        assert_eq!(keep.remove(), Err(StoreError::Io), "the failure is reported, not swallowed");
+        assert_eq!(CALLS.load(Ordering::SeqCst), REMOVE_ATTEMPTS, "retried before giving up");
+        assert!(keep.path().is_file(), "still on disk");
+        assert!(keep.is_revoked());
+        assert!(!keep.is_present(), "but no longer counts as a kept key");
+        assert_eq!(keep.get(), Ok(None), "and does not open the vault");
+        assert!(CALLS.load(Ordering::SeqCst) > REMOVE_ATTEMPTS, "get() tried to delete it again");
+    }
+
+    #[test]
+    fn a_delete_refused_once_is_retried_and_succeeds() {
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        let dir = TempDir::new("keepbusy");
+        let keep = with_remover(&dir.0, |p| {
+            if CALLS.fetch_add(1, Ordering::SeqCst) == 0 { Err(denied()) } else { fs::remove_file(p) }
+        });
+        fs::write(keep.path(), b"sealed key stand-in").unwrap();
+        assert_eq!(keep.remove(), Ok(()));
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+        assert!(!keep.path().exists());
+        assert!(!keep.is_revoked());
+    }
+
+    #[test]
+    fn a_revoked_keep_file_deleted_later_clears_the_revocation() {
+        static FAIL: AtomicBool = AtomicBool::new(true);
+        let dir = TempDir::new("keeplater");
+        let keep = with_remover(&dir.0, |p| if FAIL.load(Ordering::SeqCst) { Err(denied()) } else { fs::remove_file(p) });
+        fs::write(keep.path(), b"sealed key stand-in").unwrap();
+        assert!(keep.remove().is_err());
+        FAIL.store(false, Ordering::SeqCst);
+        assert_eq!(keep.get(), Ok(None));
+        assert!(!keep.path().exists());
+        assert!(!keep.is_revoked());
+    }
+
+    #[test]
+    fn removing_a_missing_keep_file_is_fine() {
+        let dir = TempDir::new("keepnone");
+        let keep = KeepFile::new(&dir.0);
+        assert_eq!(keep.remove(), Ok(()));
+        assert!(!keep.is_present());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn writing_a_new_key_after_a_failed_delete_lifts_the_revocation() {
+        let dir = TempDir::new("keepreset");
+        let keep = with_remover(&dir.0, |_| Err(denied()));
+        keep.set(&DEK).unwrap();
+        assert!(keep.remove().is_err());
+        assert!(!keep.is_present());
+        keep.set(&DEK).unwrap();
+        assert!(keep.is_present(), "the user chose never-lock again");
+        assert_eq!(keep.get().unwrap().as_deref(), Some(&DEK));
+    }
+
     #[cfg(windows)]
     #[test]
     fn round_trip_through_dpapi() {
@@ -204,7 +325,7 @@ mod tests {
     fn anything_that_does_not_open_is_lost_and_removed() {
         let dir = TempDir::new("keepbad");
         let keep = KeepFile::new(&dir.0);
-        let other = KeepFile { path: keep.path.clone(), entropy: b"another app" };
+        let other = KeepFile { path: keep.path.clone(), entropy: b"another app", ..KeepFile::new(&dir.0) };
 
         // Other entropy.
         other.set(&DEK).unwrap();

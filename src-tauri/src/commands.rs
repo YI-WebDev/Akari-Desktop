@@ -295,7 +295,7 @@ impl AppState {
 
     /// `keep.bin` exists ("never lock": the vault opens without a password).
     pub fn has_keep_file(&self) -> bool {
-        lock(&self.keep).path().is_file()
+        lock(&self.keep).is_present()
     }
 
     /// Rust's notion of "locked": no data key in the session **and** no
@@ -307,7 +307,7 @@ impl AppState {
             return false;
         }
         let session = lock(&self.session);
-        !session.has_dek() && !lock(&self.keep).path().is_file()
+        !session.has_dek() && !lock(&self.keep).is_present()
     }
 
     /// Forgets the page's event channel (its window is being destroyed).
@@ -343,12 +343,21 @@ impl AppState {
     /// The rest of a lock once the session is gone: `keep.bin`, the auto-lock
     /// alarm and a pending clipboard clear.
     fn finish_lock(&self) {
-        let _ = lock(&self.keep).remove();
+        self.remove_keep();
         // A ticket for filling another app ends with every lock.
         self.report(VaultEvent::Locked);
         self.alarms.clear(alarms::AUTOLOCK_ALARM);
         // A pending clear runs now, with the same "only our own value" rule (§11.2).
         self.clear_clipboard_now();
+    }
+
+    /// Deletes `keep.bin` for a lock. If Windows keeps refusing, the file is revoked for this run
+    /// (`KeepFile::remove`): it no longer opens the vault, so the lock still holds, and the failure is
+    /// logged instead of dropped (SECURITY-INVARIANTS.md S-5, docs/operations/RECOVERY.md).
+    fn remove_keep(&self) {
+        if lock(&self.keep).remove().is_err() {
+            eprintln!("[akari] lock: keep.bin could not be deleted; it is revoked until it is deleted or the app restarts");
+        }
     }
 
     /// Locks in Rust and shuts the page out: until [`Self::unblock_page`],
@@ -371,7 +380,7 @@ impl AppState {
     /// unlock in between. For destroying a hidden `main`.
     pub fn block_page_if_locked(&self) -> bool {
         let mut session = lock(&self.session);
-        if self.passwordless() || session.has_dek() || lock(&self.keep).path().is_file() {
+        if self.passwordless() || session.has_dek() || lock(&self.keep).is_present() {
             return false;
         }
         session.block();
@@ -399,7 +408,7 @@ impl AppState {
                 return if session.generation() == generation { PageLock::Pending } else { PageLock::UnlockedAgain };
             }
             // Still holding the session lock: a new unlock waits until keep.bin is gone.
-            let _ = lock(&self.keep).remove();
+            self.remove_keep();
         }
         self.report(VaultEvent::Locked);
         self.alarms.clear(alarms::AUTOLOCK_ALARM);
