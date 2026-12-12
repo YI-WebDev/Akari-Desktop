@@ -130,7 +130,8 @@ Akari Desktop の開発の準備、コマンド、しくみ、Akari の取り込
 
 ### 設計の文書
 
-`docs/` の設計文書（ARCHITECTURE、UI-SHARING、upstream-changes、APP-FILL）は、手元だけに置いています（`.gitignore`）。
+- 開発ルールは [AGENTS.md](AGENTS.md)、設計・不変条件・品質ゲートは `docs/architecture/`、`docs/development/`、`docs/operations/`、`docs/quality/` にあります（リポジトリで管理）。
+- `docs/` 直下の設計文書（ARCHITECTURE、UI-SHARING、upstream-changes、APP-FILL）は、手元だけに置いています（`.gitignore`）。コードのコメントがそれらを参照している点は docs/quality/TECHNICAL-DEBT.md の D-DESK-5 です。
 
 ## Akari の取り込み
 
@@ -141,7 +142,7 @@ node scripts/update-akari.mjs origin/main
 submodule を進めて、変わったファイルと見直す場所を出します。コミットはしません。ビルドとテストを通してから、`vendor/akari` をコミットしてください。
 
 - Akari 側の変更は Akari の main に入っています（YI-WebDev/Akari の PR #30〜#34、フェーズ 4 の #35・#36、マスターパスワードを任意にする #37）。
-- `vendor/akari` は #37 のマージの commit（`471314c`）に固定しています。
+- `vendor/akari` は、作業ブランチ `claude/brave-galileo-gapzsj` では Akari の同名ブランチのコミット（公開 API の契約を含む）に固定しています。Akari の main に入った後で、main のコミットに固定し直してください（docs/quality/ROADMAP.md）。
 - #36 の候補ウィンドウ用の部品のうち、`Shift+Enter` はクイック検索でだけ使っています。紐付けのチェックボックスは、まだ使っていません。
 
 ## Tauri のプラグイン
