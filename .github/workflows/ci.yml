@@ -1,0 +1,115 @@
+# Quality gates for Akari Desktop (docs/quality/QUALITY-GATES.md). Windows only, like the app.
+# Third-party code: GitHub's own actions by major version (SHA pinning: D-CI-1 in docs/quality/TECHNICAL-DEBT.md)
+# and cargo-audit from crates.io with --locked.
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly: is the newest Akari main still compatible, and has a new advisory appeared?
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '22'
+  CARGO_TERM_COLOR: always
+  TZ: Asia/Tokyo
+
+jobs:
+  js:
+    name: JS tests and Akari contract (pinned Akari)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Submodule pin is what the repository records, and its files are clean (fails otherwise)
+        run: node scripts/build-frontend.mjs
+      - run: npm test
+
+  rust:
+    name: rustfmt, clippy, tests, release build
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Frontend (dist/, needed by tauri::generate_context!)
+        run: node scripts/build-frontend.mjs
+      - name: Toolchain
+        run: rustup show && rustup component add rustfmt clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Release build of the app (no installer)
+        run: cargo build --release --locked -p akari-desktop
+
+  audit:
+    name: dependency audit (cargo, npm)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=moderate
+      - name: cargo-audit (RustSec advisory database)
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+  akari-main:
+    name: compatibility with the newest Akari main (advisory)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Move vendor/akari to Akari main (this run only)
+        run: |
+          git -C vendor/akari fetch --depth 1 origin main
+          git -C vendor/akari checkout --detach FETCH_HEAD
+          git -C vendor/akari log --oneline -1
+      - name: Desktop tests against it
+        run: npm test
