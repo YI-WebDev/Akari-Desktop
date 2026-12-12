@@ -10,3 +10,7 @@
 | akari-main（参考） | `vendor/akari` を Akari の main に進めて js のテスト。週 1 回と push ごと | 失敗しても CI 全体は落とさない（`continue-on-error`） |
 
 ブランチ保護の推奨設定は Akari の `docs/quality/QUALITY-GATES.md` と同じ手順で、必須チェックを js・rust・audit にする（**未適用**）。
+
+## 現在の状態（2026-12）
+
+rust ジョブは赤です。`cargo test --workspace` の中の `akari-appfill` の結合テストが、管理者で動く実行環境のため設計どおり入力を断って失敗します（D-DESK-7）。fmt と clippy は通過しています。テストの範囲を変えるかどうかは所有者の判断を待っています。
