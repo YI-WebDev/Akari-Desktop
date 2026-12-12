@@ -24,10 +24,8 @@ const ALWAYS: &[&str] = &[
 
 /// Generic names that are a browser only when signed by its vendor. The
 /// signer names have not been checked against real installs yet.
-const BY_SIGNER: &[(&str, &[&str])] = &[
-    ("launcher.exe", &["Opera Norway AS", "Opera Software AS"]),
-    ("browser.exe", &["YANDEX LLC"]),
-];
+const BY_SIGNER: &[(&str, &[&str])] =
+    &[("launcher.exe", &["Opera Norway AS", "Opera Software AS"]), ("browser.exe", &["YANDEX LLC"])];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserCheck {
@@ -99,7 +97,12 @@ mod tests {
 
     #[test]
     fn listed_names_stay_browsers_whatever_the_signature() {
-        for sig in [SignatureResult::ok("Someone Else"), SignatureResult::None, SignatureResult::Invalid, SignatureResult::Unknown] {
+        for sig in [
+            SignatureResult::ok("Someone Else"),
+            SignatureResult::None,
+            SignatureResult::Invalid,
+            SignatureResult::Unknown,
+        ] {
             assert!(is_browser_with_signer("chrome.exe", None, &sig));
         }
     }

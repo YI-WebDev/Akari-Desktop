@@ -79,12 +79,8 @@ pub fn choose_password_field(focused: &FocusRecord, scan: &EditScan) -> Password
     let Some(at) = scan.focused_index.filter(|&i| i < scan.edits.len()) else {
         return PasswordGuess::Undetermined;
     };
-    let candidates: Vec<(usize, &EditFacts)> = scan
-        .edits
-        .iter()
-        .enumerate()
-        .filter(|(i, e)| *i != at && is_candidate(e, focused))
-        .collect();
+    let candidates: Vec<(usize, &EditFacts)> =
+        scan.edits.iter().enumerate().filter(|(i, e)| *i != at && is_candidate(e, focused)).collect();
 
     let mut by_tree = candidates.iter().filter(|(i, _)| *i > at);
     let mut by_screen = candidates.iter().filter(|(_, e)| is_after_on_screen(&e.rect, &focused.rect));
@@ -164,7 +160,10 @@ mod tests {
 
     fn docs(list: &[(i32, &str)]) -> AncestryProbe {
         AncestryProbe {
-            documents: list.iter().map(|(id, url)| DocumentProbe { runtime_id: rid(*id), scheme: DocScheme::from_value(url) }).collect(),
+            documents: list
+                .iter()
+                .map(|(id, url)| DocumentProbe { runtime_id: rid(*id), scheme: DocScheme::from_value(url) })
+                .collect(),
             reached_window: true,
         }
     }

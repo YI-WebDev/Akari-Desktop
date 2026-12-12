@@ -90,7 +90,9 @@ const TITLE: &str = "Akari";
 #[cfg(windows)]
 fn message_box(text: &str, question: bool) -> bool {
     use windows::core::HSTRING;
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO,
+    };
     let style = MB_ICONWARNING | MB_SETFOREGROUND | if question { MB_YESNO } else { MB_OK };
     // SAFETY: both strings are NUL-terminated HSTRINGs that live across the call.
     let answer = unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(TITLE), style) };

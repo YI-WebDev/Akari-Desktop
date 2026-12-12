@@ -30,11 +30,12 @@ use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDL
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetDlgCtrlID, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW,
-    PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, ShowWindow, TranslateMessage, CW_USEDEFAULT, EN_CHANGE, EN_SETFOCUS, ES_AUTOHSCROLL,
-    ES_PASSWORD, ES_READONLY, HMENU, MSG, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetDlgCtrlID, GetDlgItem, GetMessageW,
+    GetWindowTextLengthW, GetWindowTextW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, ShowWindow,
+    TranslateMessage, CW_USEDEFAULT, EN_CHANGE, EN_SETFOCUS, ES_AUTOHSCROLL, ES_PASSWORD, ES_READONLY, HMENU, MSG,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 const WM_HASH: u32 = WM_APP + 1;
@@ -45,7 +46,8 @@ const WM_HANG: u32 = WM_APP + 3;
 /// Windows uses for minimised windows.
 const OFFSCREEN: (i32, i32) = (-20000, -20000);
 
-const FIELDS: [(&str, i32); 6] = [("user", 101), ("pass", 102), ("confirm", 103), ("code", 104), ("custom", 105), ("button", 110)];
+const FIELDS: [(&str, i32); 6] =
+    [("user", 101), ("pass", 102), ("confirm", 103), ("code", 104), ("custom", 105), ("button", 110)];
 
 fn field_id(name: &str) -> Option<i32> {
     FIELDS.iter().find(|(n, _)| *n == name).map(|(_, id)| *id)
@@ -90,7 +92,10 @@ fn scene(name: &str) -> Option<Vec<Control>> {
         "readonly" => vec![edit("user", 10, ES_READONLY as u32), edit("pass", 50, password), button(90)],
         "totp" => vec![edit("code", 10, 0), button(50)],
         // A field the app draws itself: no standard control behind it.
-        "custom" => vec![Control { name: "custom", class: w!("AkariTestCustomField"), style: WS_BORDER | WS_TABSTOP, y: 10 }, button(50)],
+        "custom" => vec![
+            Control { name: "custom", class: w!("AkariTestCustomField"), style: WS_BORDER | WS_TABSTOP, y: 10 },
+            button(50),
+        ],
         _ => return None,
     })
 }
@@ -191,7 +196,8 @@ extern "system" fn custom_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let background = args.iter().any(|a| a == "--background");
-    let scene_name = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)).map_or("login", String::as_str);
+    let scene_name =
+        args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)).map_or("login", String::as_str);
     let Some(controls) = scene(scene_name) else {
         eprintln!("unknown scene: {scene_name}");
         std::process::exit(2);
@@ -200,8 +206,16 @@ pub fn run() {
     // SAFETY: ordinary window creation and a message loop on this thread.
     unsafe {
         let instance = GetModuleHandleW(None).expect("module handle").into();
-        for (class, procedure) in [(w!("AkariTestLogin"), window_proc as extern "system" fn(_, _, _, _) -> _), (w!("AkariTestCustomField"), custom_proc)] {
-            let registered = RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: class, ..Default::default() });
+        for (class, procedure) in [
+            (w!("AkariTestLogin"), window_proc as extern "system" fn(_, _, _, _) -> _),
+            (w!("AkariTestCustomField"), custom_proc),
+        ] {
+            let registered = RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                hInstance: instance,
+                lpszClassName: class,
+                ..Default::default()
+            });
             assert!(registered != 0, "RegisterClassW failed");
         }
 

@@ -57,13 +57,12 @@ pub fn parse(text: &str) -> Option<Shortcut> {
 fn code_of(key: &str) -> Option<Code> {
     use Code::*;
     const LETTERS: [Code; 26] = [
-        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV,
-        KeyW, KeyX, KeyY, KeyZ,
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR,
+        KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
     ];
     const DIGITS: [Code; 10] = [Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
-    const F_KEYS: [Code; 24] = [
-        F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24,
-    ];
+    const F_KEYS: [Code; 24] =
+        [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24];
     match key.as_bytes() {
         [c @ b'A'..=b'Z'] => Some(LETTERS[usize::from(c - b'A')]),
         [c @ b'0'..=b'9'] => Some(DIGITS[usize::from(c - b'0')]),
@@ -92,7 +91,10 @@ pub fn wanted(settings: &DesktopSettings, test: Option<&ShortcutOverride>) -> Op
 /// [`SAME`] when it is the key that filling uses. Under any test override
 /// only a key chosen in the settings is used: tests never take the real
 /// default away from the person at the PC.
-pub fn wanted_search(settings: &DesktopSettings, test: Option<&ShortcutOverride>) -> Result<Option<String>, &'static str> {
+pub fn wanted_search(
+    settings: &DesktopSettings,
+    test: Option<&ShortcutOverride>,
+) -> Result<Option<String>, &'static str> {
     if !settings.quick_search || test == Some(&ShortcutOverride::Off) {
         return Ok(None);
     }
@@ -201,7 +203,13 @@ impl Shortcuts {
 
 /// Makes both registrations follow `settings` (the start, a switch turned on
 /// or off). Failures are kept for the settings page.
-pub fn follow_settings(fill: &Shortcuts, search: &Shortcuts, registrar: &dyn Registrar, settings: &DesktopSettings, test: Option<&ShortcutOverride>) {
+pub fn follow_settings(
+    fill: &Shortcuts,
+    search: &Shortcuts,
+    registrar: &dyn Registrar,
+    settings: &DesktopSettings,
+    test: Option<&ShortcutOverride>,
+) {
     fill.follow(registrar, wanted(settings, test).as_deref());
     match wanted_search(settings, test) {
         Ok(key) => search.follow(registrar, key.as_deref()),
@@ -230,7 +238,8 @@ pub fn change_keys(
     if search_changes && search_key.as_deref().is_some_and(|k| fill.holds(k)) {
         fill.follow(registrar, None);
     }
-    let result = fill.apply(registrar, fill_key.as_deref()).and_then(|()| search.apply(registrar, search_key.as_deref()));
+    let result =
+        fill.apply(registrar, fill_key.as_deref()).and_then(|()| search.apply(registrar, search_key.as_deref()));
     if result.is_err() {
         // Both go, then both come back as they were (a swap may have let go of either).
         fill.follow(registrar, None);
@@ -340,13 +349,22 @@ mod tests {
     fn every_allowed_key_can_be_handed_to_the_plugin() {
         assert_eq!(parse(DEFAULT_SHORTCUT), Some(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::F9)));
         assert_eq!(parse("Shift+Alt+K"), Some(Shortcut::new(Some(Modifiers::SHIFT | Modifiers::ALT), Code::KeyK)));
-        assert_eq!(parse("Ctrl+Shift+0"), Some(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Digit0)));
-        assert_eq!(parse("Ctrl+Shift+Alt+F24"), Some(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::ALT), Code::F24)));
+        assert_eq!(
+            parse("Ctrl+Shift+0"),
+            Some(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Digit0))
+        );
+        assert_eq!(
+            parse("Ctrl+Shift+Alt+F24"),
+            Some(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::ALT), Code::F24))
+        );
         assert_eq!(parse("Alt+F13"), Some(Shortcut::new(Some(Modifiers::ALT), Code::F13)));
         // Everything the rule allows parses, and to different keys.
         let mut seen = std::collections::HashSet::new();
         for mods in ["Ctrl", "Alt", "Ctrl+Shift", "Shift+Alt", "Ctrl+Alt", "Ctrl+Shift+Alt"] {
-            let keys = ('A'..='Z').map(String::from).chain(('0'..='9').map(String::from)).chain((1..=24).map(|n| format!("F{n}")));
+            let keys = ('A'..='Z')
+                .map(String::from)
+                .chain(('0'..='9').map(String::from))
+                .chain((1..=24).map(|n| format!("F{n}")));
             for key in keys {
                 let text = format!("{mods}+{key}");
                 match parse(&text) {
@@ -363,7 +381,9 @@ mod tests {
 
     #[test]
     fn keys_the_rule_refuses_are_never_registered() {
-        for bad in ["Ctrl+C", "Alt+F4", "Ctrl+Alt+A", "Ctrl+Shift+L", "Ctrl+F12", "F9", "Win+F9", "", "Ctrl+Shift+F9+F9"] {
+        for bad in
+            ["Ctrl+C", "Alt+F4", "Ctrl+Alt+A", "Ctrl+Shift+L", "Ctrl+F12", "F9", "Win+F9", "", "Ctrl+Shift+F9+F9"]
+        {
             assert_eq!(parse(bad), None, "{bad}");
         }
     }
@@ -379,7 +399,11 @@ mod tests {
         // Tests: another default, or no registration.
         let test_key = ShortcutOverride::Key("Ctrl+Shift+Alt+F24".into());
         assert_eq!(wanted(&on, Some(&test_key)).as_deref(), Some("Ctrl+Shift+Alt+F24"));
-        assert_eq!(wanted(&chosen, Some(&test_key)).as_deref(), Some("Ctrl+Shift+F10"), "a chosen key is used as it is");
+        assert_eq!(
+            wanted(&chosen, Some(&test_key)).as_deref(),
+            Some("Ctrl+Shift+F10"),
+            "a chosen key is used as it is"
+        );
         assert_eq!(wanted(&on, Some(&ShortcutOverride::Off)), None);
         assert_eq!(wanted(&chosen, Some(&ShortcutOverride::Off)), None);
     }
@@ -426,7 +450,11 @@ mod tests {
         let clash = DesktopSettings { shortcut: Some("Ctrl+Shift+F8".into()), ..on.clone() };
         assert_eq!(wanted_search(&clash, None), Err(SAME));
         let clash_no_fill = DesktopSettings { app_fill: false, ..clash };
-        assert_eq!(wanted_search(&clash_no_fill, None), Ok(Some("Ctrl+Shift+F8".into())), "no clash while filling is off");
+        assert_eq!(
+            wanted_search(&clash_no_fill, None),
+            Ok(Some("Ctrl+Shift+F8".into())),
+            "no clash while filling is off"
+        );
     }
 
     #[test]
@@ -444,7 +472,11 @@ mod tests {
     #[test]
     fn swapping_the_two_keys_lets_go_of_the_moving_key_first() {
         let before = DesktopSettings::default();
-        let swapped = DesktopSettings { shortcut: Some("Ctrl+Shift+F8".into()), search_shortcut: Some("Ctrl+Shift+F9".into()), ..before.clone() };
+        let swapped = DesktopSettings {
+            shortcut: Some("Ctrl+Shift+F8".into()),
+            search_shortcut: Some("Ctrl+Shift+F9".into()),
+            ..before.clone()
+        };
         // Refuses a key that is registered twice, like Windows does.
         let strict = Strict::default();
         let (fill, search) = (Shortcuts::default(), Shortcuts::default());
@@ -460,7 +492,11 @@ mod tests {
         let (fill, search) = (Shortcuts::default(), Shortcuts::default());
         let before = DesktopSettings::default();
         follow_settings(&fill, &search, &strict, &before, None);
-        let next = DesktopSettings { shortcut: Some("Ctrl+Shift+F8".into()), search_shortcut: Some("Ctrl+Shift+F7".into()), ..before.clone() };
+        let next = DesktopSettings {
+            shortcut: Some("Ctrl+Shift+F8".into()),
+            search_shortcut: Some("Ctrl+Shift+F7".into()),
+            ..before.clone()
+        };
         assert_eq!(change_keys(&fill, &search, &strict, &before, &next, None), Err(IN_USE));
         assert!(fill.holds("Ctrl+Shift+F9") && search.holds("Ctrl+Shift+F8"), "as before");
         let mut held = strict.held.borrow().clone();
@@ -500,7 +536,12 @@ mod tests {
         shortcuts.apply(&fake, None).unwrap();
         assert_eq!(
             *fake.log.borrow(),
-            ["register Ctrl+Shift+F9", "register Ctrl+Shift+F10", "unregister Ctrl+Shift+F9", "unregister Ctrl+Shift+F10"],
+            [
+                "register Ctrl+Shift+F9",
+                "register Ctrl+Shift+F10",
+                "unregister Ctrl+Shift+F9",
+                "unregister Ctrl+Shift+F10"
+            ],
             "nothing is registered twice, and off means off"
         );
         assert_eq!(shortcuts.registered(), None);

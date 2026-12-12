@@ -47,7 +47,10 @@ const TEST_KEY_PREFIX: &str = "Software\\Akari-Desktop-Test\\";
 
 pub fn is_test_run_key(key: &str) -> bool {
     key.strip_prefix(TEST_KEY_PREFIX).is_some_and(|rest| {
-        !rest.is_empty() && rest.len() <= 100 && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '\\') && !rest.contains("\\\\")
+        !rest.is_empty()
+            && rest.len() <= 100
+            && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '\\')
+            && !rest.contains("\\\\")
     })
 }
 
@@ -166,8 +169,13 @@ mod tests {
         assert_eq!(parse_hook(&args(&["akari.exe", "--akari-test=relay"])), Some(Hook::Relay));
         assert_eq!(parse_hook(&args(&["akari.exe", "--akari-test=search"])), Some(Hook::Search));
         assert_eq!(parse_hook(&args(&["akari.exe", "--akari-test=format-disk"])), None);
-        assert_eq!(parse_hook_window(&args(&["akari.exe", "--akari-test=shortcut", "--akari-test-window=67890"])), Some(67890));
-        for bad in ["--akari-test-window=", "--akari-test-window=0", "--akari-test-window=0x1A", "--akari-test-window=abc"] {
+        assert_eq!(
+            parse_hook_window(&args(&["akari.exe", "--akari-test=shortcut", "--akari-test-window=67890"])),
+            Some(67890)
+        );
+        for bad in
+            ["--akari-test-window=", "--akari-test-window=0", "--akari-test-window=0x1A", "--akari-test-window=abc"]
+        {
             assert_eq!(parse_hook_window(&args(&["akari.exe", bad])), None, "{bad}");
         }
         assert_eq!(parse_hook(&args(&["akari.exe", "--akari-test"])), None);
@@ -177,7 +185,10 @@ mod tests {
     #[test]
     fn the_shortcut_can_be_switched_off_or_replaced_by_an_allowed_key() {
         assert_eq!(parse_shortcut_override("off"), Some(ShortcutOverride::Off));
-        assert_eq!(parse_shortcut_override("Ctrl+Shift+Alt+F24"), Some(ShortcutOverride::Key("Ctrl+Shift+Alt+F24".into())));
+        assert_eq!(
+            parse_shortcut_override("Ctrl+Shift+Alt+F24"),
+            Some(ShortcutOverride::Key("Ctrl+Shift+Alt+F24".into()))
+        );
         for ignored in ["", "OFF", "none", "Ctrl+C", "Win+F9", "F9"] {
             assert_eq!(parse_shortcut_override(ignored), None, "{ignored}");
         }

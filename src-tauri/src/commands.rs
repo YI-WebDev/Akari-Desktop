@@ -4,8 +4,8 @@
 //! (on top of the capability), and checks its input. Error messages never
 //! contain stored values.
 
-use std::sync::mpsc::Sender;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
@@ -18,7 +18,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use zeroize::Zeroizing;
 
-use crate::alarms::{self, Alarms, AlarmError};
+use crate::alarms::{self, AlarmError, Alarms};
 use crate::appfill::{AppFill, Msg};
 use crate::autostart::{self, AutostartError};
 use crate::clipboard::{self, Owned};
@@ -114,7 +114,8 @@ impl SettingsCache {
         Self {
             language: text("language"),
             theme: text("theme"),
-            never_lock: settings.and_then(|s| s.get("autoLockMinutes")).and_then(Value::as_i64) == Some(NEVER_LOCK_MINUTES),
+            never_lock: settings.and_then(|s| s.get("autoLockMinutes")).and_then(Value::as_i64)
+                == Some(NEVER_LOCK_MINUTES),
             clipboard_clear_seconds: settings
                 .and_then(|s| s.get("clipboardClearSeconds"))
                 .and_then(Value::as_f64)
@@ -195,7 +196,8 @@ impl AppState {
     /// Called at start and after the vault is replaced by a migration.
     pub fn refresh_passwordless(&self) {
         let stored = lock(&self.store).get(&[VAULT_KEY.to_owned()]).ok();
-        self.passwordless.store(is_passwordless_record(stored.as_ref().and_then(|m| m.get(VAULT_KEY))), Ordering::SeqCst);
+        self.passwordless
+            .store(is_passwordless_record(stored.as_ref().and_then(|m| m.get(VAULT_KEY))), Ordering::SeqCst);
     }
 
     /// The vault has no master password, so there is nothing to lock.
@@ -224,7 +226,10 @@ impl AppState {
     /// vault service itself (the candidate window).
     pub fn ui_prefs(&self) -> (String, String) {
         let s = lock(&self.settings);
-        (s.language.clone().unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()), s.theme.clone().unwrap_or_else(|| DEFAULT_THEME.to_owned()))
+        (
+            s.language.clone().unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()),
+            s.theme.clone().unwrap_or_else(|| DEFAULT_THEME.to_owned()),
+        )
     }
 
     /// The page in `main` is subscribed to events.
@@ -285,7 +290,11 @@ impl AppState {
     pub fn lock_policy(&self) -> LockPolicy {
         let never_lock = self.never_lock();
         let s = lock(&self.settings);
-        LockPolicy { never_lock, on_session_lock: s.desktop.lock_on_session_lock, on_suspend: s.desktop.lock_on_suspend }
+        LockPolicy {
+            never_lock,
+            on_session_lock: s.desktop.lock_on_session_lock,
+            on_suspend: s.desktop.lock_on_suspend,
+        }
     }
 
     /// The session holds a data key.
@@ -356,7 +365,9 @@ impl AppState {
     /// logged instead of dropped (SECURITY-INVARIANTS.md S-5, docs/operations/RECOVERY.md).
     fn remove_keep(&self) {
         if lock(&self.keep).remove().is_err() {
-            eprintln!("[akari] lock: keep.bin could not be deleted; it is revoked until it is deleted or the app restarts");
+            eprintln!(
+                "[akari] lock: keep.bin could not be deleted; it is revoked until it is deleted or the app restarts"
+            );
         }
     }
 
@@ -517,7 +528,11 @@ pub fn validate_external_url(url: &str) -> CmdResult<Url> {
 }
 
 #[tauri::command]
-pub async fn storage_get<R: Runtime>(webview: Webview<R>, state: State<'_, AppState>, keys: Vec<String>) -> CmdResult<Map<String, Value>> {
+pub async fn storage_get<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, AppState>,
+    keys: Vec<String>,
+) -> CmdResult<Map<String, Value>> {
     require_main(&webview)?;
     Ok(lock(&state.store).get(&keys)?)
 }
@@ -554,7 +569,11 @@ pub async fn storage_set<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn storage_remove<R: Runtime>(webview: Webview<R>, state: State<'_, AppState>, keys: Vec<String>) -> CmdResult<()> {
+pub async fn storage_remove<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, AppState>,
+    keys: Vec<String>,
+) -> CmdResult<()> {
     require_main(&webview)?;
     lock(&state.store).remove(&keys)?;
     if keys.iter().any(|k| k == SETTINGS_KEY) {
@@ -581,7 +600,11 @@ pub async fn keep_get<R: Runtime>(webview: Webview<R>, state: State<'_, AppState
 
 /// `dek`: the base64 data key. Received into a zeroizing string.
 #[tauri::command]
-pub async fn keep_set<R: Runtime>(webview: Webview<R>, state: State<'_, AppState>, dek: Zeroizing<String>) -> CmdResult<()> {
+pub async fn keep_set<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, AppState>,
+    dek: Zeroizing<String>,
+) -> CmdResult<()> {
     require_main(&webview)?;
     let dek = decode_dek(&dek)?;
     state.page_keep_set(&dek)?;
@@ -598,13 +621,22 @@ pub async fn keep_remove<R: Runtime>(webview: Webview<R>, state: State<'_, AppSt
 }
 
 #[tauri::command]
-pub async fn session_get<R: Runtime>(webview: Webview<R>, state: State<'_, AppState>, key: String) -> CmdResult<Option<SessionValue>> {
+pub async fn session_get<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, AppState>,
+    key: String,
+) -> CmdResult<Option<SessionValue>> {
     require_main(&webview)?;
     Ok(lock(&state.session).get(&key)?)
 }
 
 #[tauri::command]
-pub async fn session_set<R: Runtime>(webview: Webview<R>, state: State<'_, AppState>, key: String, value: SessionInput) -> CmdResult<()> {
+pub async fn session_set<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, AppState>,
+    key: String,
+    value: SessionInput,
+) -> CmdResult<()> {
     require_main(&webview)?;
     state.page_session_set(&key, &value)?;
     if key == SESSION_KEY {
@@ -626,7 +658,12 @@ pub async fn session_remove<R: Runtime>(webview: Webview<R>, state: State<'_, Ap
 }
 
 #[tauri::command]
-pub async fn alarm_create<R: Runtime>(webview: Webview<R>, state: State<'_, AppState>, name: String, delay_ms: f64) -> CmdResult<()> {
+pub async fn alarm_create<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, AppState>,
+    name: String,
+    delay_ms: f64,
+) -> CmdResult<()> {
     require_main(&webview)?;
     let delay = alarms::validate(&name, delay_ms)?;
     state.alarms.create(&name, delay, SystemTime::now());
@@ -644,7 +681,11 @@ pub async fn alarm_clear<R: Runtime>(webview: Webview<R>, state: State<'_, AppSt
 
 /// Schedules a clipboard clear (replaces the extension's offscreen document).
 #[tauri::command]
-pub async fn clipboard_schedule_clear<R: Runtime>(webview: Webview<R>, state: State<'_, AppState>, seconds: f64) -> CmdResult<()> {
+pub async fn clipboard_schedule_clear<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, AppState>,
+    seconds: f64,
+) -> CmdResult<()> {
     require_main(&webview)?;
     match clipboard::validate_seconds(seconds) {
         Ok(Some(delay)) => {
@@ -733,7 +774,11 @@ pub struct SaveResult {
 /// The page passes the bytes as the raw body and only a suggested name; the
 /// path is chosen by the user in the dialog, never by the page.
 #[tauri::command]
-pub async fn save_file<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, request: Request<'_>) -> CmdResult<SaveResult> {
+pub async fn save_file<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    request: Request<'_>,
+) -> CmdResult<SaveResult> {
     require_main(&webview)?;
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err(CmdError::new("INVALID", "file contents must be bytes"));
@@ -767,7 +812,11 @@ pub async fn save_file<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, reque
 /// `desktop.json` values plus `shortcutError` and `searchShortcutError`: why
 /// a saved shortcut is not registered (`IN_USE`, `FAILED`, or for the search
 /// key `SAME`), or `null` when it is, or when its feature is off.
-fn desktop_settings_value(settings: &akari_store::DesktopSettings, shortcut_error: Option<&str>, search_error: Option<&str>) -> Value {
+fn desktop_settings_value(
+    settings: &akari_store::DesktopSettings,
+    shortcut_error: Option<&str>,
+    search_error: Option<&str>,
+) -> Value {
     let code = |error: Option<&str>| error.map_or(Value::Null, |code| Value::String(code.to_owned()));
     let mut v = settings.to_value();
     if let Some(obj) = v.as_object_mut() {
@@ -815,7 +864,10 @@ pub async fn desktop_settings_set<R: Runtime>(
     let key_changes = next.shortcut != before.shortcut || next.search_shortcut != before.search_shortcut;
     if key_changes {
         shortcut::change_keys(fill_keys, search_keys, &plugin, &before, &next, test.as_ref()).map_err(|code| {
-            CmdError::new(if code == shortcut::IN_USE { "SHORTCUT_IN_USE" } else { "SHORTCUT_FAILED" }, "the shortcut could not be registered")
+            CmdError::new(
+                if code == shortcut::IN_USE { "SHORTCUT_IN_USE" } else { "SHORTCUT_FAILED" },
+                "the shortcut could not be registered",
+            )
         })?;
     }
     let saved = match lock(&state.desktop).set(&patch) {
@@ -877,7 +929,6 @@ pub async fn migrate_adopt<R: Runtime>(
     Ok(MigrateResult { skipped })
 }
 
-
 /// Returns the note for the lock screen, if `main` was opened to unlock for
 /// filling another app: the page needs it before it draws the lock screen,
 /// and an event sent afterwards could come too late.
@@ -897,9 +948,7 @@ pub async fn events_subscribe<R: Runtime>(
 pub async fn open_external<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, url: String) -> CmdResult<()> {
     require_main(&webview)?;
     let url = validate_external_url(&url)?;
-    app.opener()
-        .open_url(url.as_str(), None::<&str>)
-        .map_err(|_| CmdError::new("INTERNAL", "could not open the link"))
+    app.opener().open_url(url.as_str(), None::<&str>).map_err(|_| CmdError::new("INTERNAL", "could not open the link"))
 }
 
 #[cfg(test)]
@@ -997,7 +1046,22 @@ mod tests {
             assert!(validate_file_name(ok).is_ok(), "{ok}");
         }
         let long = "a".repeat(256);
-        for bad in ["", "..", " . ", "a/b", "a\\b", "C:x", "a\u{0}b", "a\nb", "a*b", "a?b", "a<b", "a|b", "a\"b", long.as_str()] {
+        for bad in [
+            "",
+            "..",
+            " . ",
+            "a/b",
+            "a\\b",
+            "C:x",
+            "a\u{0}b",
+            "a\nb",
+            "a*b",
+            "a?b",
+            "a<b",
+            "a|b",
+            "a\"b",
+            long.as_str(),
+        ] {
             assert!(validate_file_name(bad).is_err(), "{bad:?}");
         }
         assert_eq!(percent_decode("akari%20%E5%86%99.json").as_deref(), Some("akari 写.json"));
@@ -1018,7 +1082,11 @@ mod tests {
         lock(&state.session).remove(SESSION_KEY).unwrap();
         assert_eq!(state.settle_page_lock(g), PageLock::Done, "the page locked");
         state.page_session_set(SESSION_KEY, &dek).unwrap();
-        assert_eq!(state.settle_page_lock(g), PageLock::UnlockedAgain, "locked and unlocked again: not the same session");
+        assert_eq!(
+            state.settle_page_lock(g),
+            PageLock::UnlockedAgain,
+            "locked and unlocked again: not the same session"
+        );
         assert!(state.has_session_key(), "the new session is left alone");
     }
 
@@ -1126,7 +1194,11 @@ mod tests {
         assert!(!state.is_locked(), "nothing in the session or keep.bin, but the page opens it as is");
         assert!(!state.block_page_if_locked(), "the hidden page stays");
         assert!(state.never_lock() && state.lock_policy().never_lock, "Windows locking and sleep leave it alone");
-        let reopened = AppState::new(Box::new(akari_store::FileStore::open(&t.dir).unwrap()), KeepFile::new(&t.dir), DesktopSettingsFile::new(&t.dir));
+        let reopened = AppState::new(
+            Box::new(akari_store::FileStore::open(&t.dir).unwrap()),
+            KeepFile::new(&t.dir),
+            DesktopSettingsFile::new(&t.dir),
+        );
         assert!(reopened.passwordless(), "a new start reads it from akari.vault");
 
         state.vault_changed(false);
@@ -1145,7 +1217,13 @@ mod tests {
         let cache = SettingsCache::from_stored(Some(&never), DesktopSettings::default());
         assert!(cache.never_lock);
         assert_eq!(cache.language.as_deref(), Some("en"));
-        for minutes in [serde_json::json!(0), serde_json::json!(15), serde_json::json!("-1"), serde_json::json!(null), serde_json::json!(-1.5)] {
+        for minutes in [
+            serde_json::json!(0),
+            serde_json::json!(15),
+            serde_json::json!("-1"),
+            serde_json::json!(null),
+            serde_json::json!(-1.5),
+        ] {
             let v = serde_json::json!({ "autoLockMinutes": minutes });
             assert!(!SettingsCache::from_stored(Some(&v), DesktopSettings::default()).never_lock, "{v}");
         }
@@ -1155,8 +1233,14 @@ mod tests {
     fn the_lock_policy_follows_settings_json_and_desktop_json() {
         let t = test_state("policy");
         let state = &t.state;
-        assert_eq!(state.lock_policy(), LockPolicy { never_lock: false, on_session_lock: true, on_suspend: true }, "defaults");
-        lock(&state.store).set(SETTINGS_KEY, serde_json::json!({ "autoLockMinutes": -1, "language": "ja" }), None).unwrap();
+        assert_eq!(
+            state.lock_policy(),
+            LockPolicy { never_lock: false, on_session_lock: true, on_suspend: true },
+            "defaults"
+        );
+        lock(&state.store)
+            .set(SETTINGS_KEY, serde_json::json!({ "autoLockMinutes": -1, "language": "ja" }), None)
+            .unwrap();
         let mut patch = Map::new();
         patch.insert("lockOnSuspend".into(), Value::Bool(false));
         lock(&state.desktop).set(&patch).unwrap();
@@ -1239,7 +1323,10 @@ mod tests {
         assert_eq!(state.ui_prefs(), ("en".to_owned(), "light".to_owned()));
         assert_eq!(lock(&state.settings).clipboard_clear_seconds, 0.0, "0 is Akari's \"do not clear\"");
         for bad in [serde_json::json!(-1), serde_json::json!(99999), serde_json::json!("30"), serde_json::json!(null)] {
-            let cache = SettingsCache::from_stored(Some(&serde_json::json!({ "clipboardClearSeconds": bad })), DesktopSettings::default());
+            let cache = SettingsCache::from_stored(
+                Some(&serde_json::json!({ "clipboardClearSeconds": bad })),
+                DesktopSettings::default(),
+            );
             assert_eq!(cache.clipboard_clear_seconds, DEFAULT_CLIPBOARD_CLEAR_SECONDS, "{bad}");
         }
         assert!(!state.has_listener(), "no page yet");

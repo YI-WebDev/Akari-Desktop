@@ -202,8 +202,9 @@ fn main() {
     let _ = MAIN_THREAD.set(std::thread::current().id());
 
     // The candidate window is placed anew every time; its place is not kept.
-    let mut window_state =
-        tauri_plugin_window_state::Builder::new().with_state_flags(window::window_state_flags()).with_denylist(&[PICKER_LABEL]);
+    let mut window_state = tauri_plugin_window_state::Builder::new()
+        .with_state_flags(window::window_state_flags())
+        .with_denylist(&[PICKER_LABEL]);
     if let Some(dir) = testenv::data_dir() {
         window_state = window_state.with_filename(dir.join("window-state.json").to_string_lossy());
     }
@@ -275,7 +276,9 @@ fn main() {
                         WindowEvent::Focused(_) => fill.send(Msg::PickerFocus),
                         // Moved (or dragged) to a monitor with another scale:
                         // the clip region is in physical pixels and is redone.
-                        WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => fill.send(Msg::PickerRescaled),
+                        WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
+                            fill.send(Msg::PickerRescaled)
+                        }
                         _ => {}
                     }
                 }

@@ -135,7 +135,12 @@ pub struct KeepFile {
 
 impl KeepFile {
     pub fn new(dir: impl AsRef<Path>) -> Self {
-        Self { path: dir.as_ref().join(KEEP_FILE_NAME), entropy: ENTROPY, revoked: AtomicBool::new(false), remove_file: |p| fs::remove_file(p) }
+        Self {
+            path: dir.as_ref().join(KEEP_FILE_NAME),
+            entropy: ENTROPY,
+            revoked: AtomicBool::new(false),
+            remove_file: |p| fs::remove_file(p),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -263,7 +268,11 @@ mod tests {
         static CALLS: AtomicU32 = AtomicU32::new(0);
         let dir = TempDir::new("keepbusy");
         let keep = with_remover(&dir.0, |p| {
-            if CALLS.fetch_add(1, Ordering::SeqCst) == 0 { Err(denied()) } else { fs::remove_file(p) }
+            if CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(denied())
+            } else {
+                fs::remove_file(p)
+            }
         });
         fs::write(keep.path(), b"sealed key stand-in").unwrap();
         assert_eq!(keep.remove(), Ok(()));
@@ -276,7 +285,8 @@ mod tests {
     fn a_revoked_keep_file_deleted_later_clears_the_revocation() {
         static FAIL: AtomicBool = AtomicBool::new(true);
         let dir = TempDir::new("keeplater");
-        let keep = with_remover(&dir.0, |p| if FAIL.load(Ordering::SeqCst) { Err(denied()) } else { fs::remove_file(p) });
+        let keep =
+            with_remover(&dir.0, |p| if FAIL.load(Ordering::SeqCst) { Err(denied()) } else { fs::remove_file(p) });
         fs::write(keep.path(), b"sealed key stand-in").unwrap();
         assert!(keep.remove().is_err());
         FAIL.store(false, Ordering::SeqCst);

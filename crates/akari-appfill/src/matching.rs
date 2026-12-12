@@ -197,7 +197,8 @@ fn utf16_len(s: &str) -> usize {
 pub fn link_for(exe: &str, signature: &SignatureResult) -> Result<AppLink, NotLinkable> {
     let exe = exe.to_lowercase();
     let forbidden = |c: char| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control();
-    if exe.is_empty() || utf16_len(&exe) > MAX_EXE || exe != exe.trim() || exe.ends_with('.') || exe.contains(forbidden) {
+    if exe.is_empty() || utf16_len(&exe) > MAX_EXE || exe != exe.trim() || exe.ends_with('.') || exe.contains(forbidden)
+    {
         return Err(NotLinkable);
     }
     let signer = match signature.signer() {
@@ -297,7 +298,9 @@ mod tests {
     #[test]
     fn title_is_a_case_insensitive_substring() {
         let x = SignatureResult::ok("X");
-        let hit = |t: Option<&str>, win: &str| match_link(&link("example.exe", Some("X"), t), target(&x, win)).unwrap().title_hit;
+        let hit = |t: Option<&str>, win: &str| {
+            match_link(&link("example.exe", Some("X"), t), target(&x, win)).unwrap().title_hit
+        };
         assert!(hit(Some("sign in"), "Example - Sign In"));
         assert!(!hit(Some("Settings"), "Example - Sign In"));
         assert!(!hit(None, "Example - Sign In"));

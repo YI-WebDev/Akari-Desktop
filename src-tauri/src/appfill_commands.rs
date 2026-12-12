@@ -30,11 +30,17 @@ type CmdResult<T> = Result<T, CmdError>;
 
 /// Runs a call that waits for the coordinator thread off the async runtime.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> CmdResult<T> + Send + 'static) -> CmdResult<T> {
-    tauri::async_runtime::spawn_blocking(work).await.map_err(|_| CmdError::new("INTERNAL", "the request was dropped"))?
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|_| CmdError::new("INTERNAL", "the request was dropped"))?
 }
 
 #[tauri::command]
-pub async fn appfill_view<R: Runtime>(webview: Webview<R>, state: State<'_, AppState>, fill: State<'_, Arc<AppFill>>) -> CmdResult<Value> {
+pub async fn appfill_view<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, AppState>,
+    fill: State<'_, Arc<AppFill>>,
+) -> CmdResult<Value> {
     fill.view(webview.label(), || {
         let (language, theme) = state.ui_prefs();
         UiPrefs { language, theme }
@@ -42,7 +48,11 @@ pub async fn appfill_view<R: Runtime>(webview: Webview<R>, state: State<'_, AppS
 }
 
 #[tauri::command]
-pub async fn appfill_subscribe<R: Runtime>(webview: Webview<R>, fill: State<'_, Arc<AppFill>>, channel: Channel<Value>) -> CmdResult<()> {
+pub async fn appfill_subscribe<R: Runtime>(
+    webview: Webview<R>,
+    fill: State<'_, Arc<AppFill>>,
+    channel: Channel<Value>,
+) -> CmdResult<()> {
     fill.subscribe(webview.label(), channel)
 }
 
@@ -71,12 +81,21 @@ pub async fn appfill_copy<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn appfill_cancel<R: Runtime>(webview: Webview<R>, fill: State<'_, Arc<AppFill>>, ticket: Option<String>) -> CmdResult<()> {
+pub async fn appfill_cancel<R: Runtime>(
+    webview: Webview<R>,
+    fill: State<'_, Arc<AppFill>>,
+    ticket: Option<String>,
+) -> CmdResult<()> {
     fill.cancel(webview.label(), ticket)
 }
 
 #[tauri::command]
-pub async fn appfill_layout<R: Runtime>(webview: Webview<R>, fill: State<'_, Arc<AppFill>>, width: f64, height: f64) -> CmdResult<()> {
+pub async fn appfill_layout<R: Runtime>(
+    webview: Webview<R>,
+    fill: State<'_, Arc<AppFill>>,
+    width: f64,
+    height: f64,
+) -> CmdResult<()> {
     fill.layout(webview.label(), width, height)
 }
 

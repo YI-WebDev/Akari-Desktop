@@ -110,7 +110,8 @@ fn remove_leftover_temp_files(dir: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let is_temp = name.to_str().is_some_and(|n| {
-            n.rsplit_once(TEMP_MARK).is_some_and(|(_, hex)| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            n.rsplit_once(TEMP_MARK)
+                .is_some_and(|(_, hex)| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
         });
         if is_temp && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = fs::remove_file(entry.path());

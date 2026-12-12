@@ -122,8 +122,9 @@ mod registry {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-        KEY_QUERY_VALUE, KEY_SET_VALUE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS,
+        REG_SZ, REG_VALUE_TYPE,
     };
 
     /// Largest value read (a `Run` line is at most 260 characters).
@@ -160,7 +161,8 @@ mod registry {
         let mut buf = vec![0u8; MAX_VALUE_BYTES as usize];
         let mut len = MAX_VALUE_BYTES;
         // SAFETY: `buf` is `len` bytes long; the other pointers live across the call.
-        let rc = unsafe { RegQueryValueExW(key.0, &name, None, Some(&mut kind), Some(buf.as_mut_ptr()), Some(&mut len)) };
+        let rc =
+            unsafe { RegQueryValueExW(key.0, &name, None, Some(&mut kind), Some(buf.as_mut_ptr()), Some(&mut len)) };
         match rc {
             ERROR_SUCCESS => {
                 buf.truncate(len as usize);
@@ -234,7 +236,17 @@ mod registry {
         let mut key = HKEY::default();
         // SAFETY: as in write_string.
         unsafe {
-            let rc = RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(path), None, None, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut key, None);
+            let rc = RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(path),
+                None,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                None,
+                &mut key,
+                None,
+            );
             assert_eq!(rc, ERROR_SUCCESS);
             let key = Key(key);
             assert_eq!(RegSetValueExW(key.0, &HSTRING::from(name), None, REG_BINARY, Some(data)), ERROR_SUCCESS);
@@ -285,8 +297,14 @@ mod tests {
 
     #[test]
     fn the_command_line_is_the_quoted_path_and_minimized() {
-        assert_eq!(command_line(EXE).as_deref(), Some("\"C:\\Users\\me\\AppData\\Local\\Akari\\Akari.exe\" --minimized"));
-        assert_eq!(command_line("C:\\Program Files\\A B\\Akari.exe").as_deref(), Some("\"C:\\Program Files\\A B\\Akari.exe\" --minimized"));
+        assert_eq!(
+            command_line(EXE).as_deref(),
+            Some("\"C:\\Users\\me\\AppData\\Local\\Akari\\Akari.exe\" --minimized")
+        );
+        assert_eq!(
+            command_line("C:\\Program Files\\A B\\Akari.exe").as_deref(),
+            Some("\"C:\\Program Files\\A B\\Akari.exe\" --minimized")
+        );
         assert_eq!(command_line(""), None);
         assert_eq!(command_line("C:\\a\"b\\Akari.exe"), None, "a quote would end the path early");
         assert_eq!(command_line("C:\\a\nb\\Akari.exe"), None);
@@ -298,7 +316,10 @@ mod tests {
 
     #[test]
     fn the_program_is_read_back_from_a_command_line() {
-        assert_eq!(program_of("\"C:\\Program Files\\A B\\Akari.exe\" --minimized"), Some("C:\\Program Files\\A B\\Akari.exe"));
+        assert_eq!(
+            program_of("\"C:\\Program Files\\A B\\Akari.exe\" --minimized"),
+            Some("C:\\Program Files\\A B\\Akari.exe")
+        );
         assert_eq!(program_of("C:\\Akari\\Akari.exe --minimized"), Some("C:\\Akari\\Akari.exe"));
         assert_eq!(program_of("  \"C:\\a.exe\""), Some("C:\\a.exe"));
         assert_eq!(program_of("\"C:\\unterminated.exe --minimized"), None);
@@ -316,7 +337,10 @@ mod tests {
 
         assert_eq!(status_of(None, None, EXE), Status { enabled: false, disabled_by_windows: false });
         assert_eq!(status_of(Some(&line), None, EXE), Status { enabled: true, disabled_by_windows: false });
-        assert_eq!(status_of(Some("\"C:\\Other\\Akari.exe\" --minimized"), None, EXE), Status { enabled: false, disabled_by_windows: false });
+        assert_eq!(
+            status_of(Some("\"C:\\Other\\Akari.exe\" --minimized"), None, EXE),
+            Status { enabled: false, disabled_by_windows: false }
+        );
     }
 
     #[test]
@@ -362,7 +386,11 @@ mod tests {
 
         registry::write_bytes(&approved, VALUE_NAME, &[3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(status_in(&run, &approved, EXE), Ok(Status { enabled: true, disabled_by_windows: true }));
-        assert_eq!(registry::read_bytes(&approved, VALUE_NAME).unwrap().unwrap()[0], 3, "Windows' record is left alone");
+        assert_eq!(
+            registry::read_bytes(&approved, VALUE_NAME).unwrap().unwrap()[0],
+            3,
+            "Windows' record is left alone"
+        );
 
         assert_eq!(set_in(&run, &approved, EXE, false), Ok(off));
         assert_eq!(registry::read_string(&run, VALUE_NAME), Ok(None));

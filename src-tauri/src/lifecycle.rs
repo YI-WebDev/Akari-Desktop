@@ -132,7 +132,8 @@ impl MainSeen {
     /// Waits until the worker has dealt with `ticket`. Returns whether it did.
     pub fn wait(&self, ticket: u64, wait: Duration) -> bool {
         let guard = self.done.lock().unwrap_or_else(PoisonError::into_inner);
-        let (guard, _) = self.changed.wait_timeout_while(guard, wait, |n| *n < ticket).unwrap_or_else(PoisonError::into_inner);
+        let (guard, _) =
+            self.changed.wait_timeout_while(guard, wait, |n| *n < ticket).unwrap_or_else(PoisonError::into_inner);
         *guard >= ticket
     }
 }
@@ -159,7 +160,8 @@ impl Destroyed {
     /// Waits until the count is past `before`. Returns whether it got there.
     pub(crate) fn wait_past(&self, before: u64, wait: Duration) -> bool {
         let guard = self.count.lock().unwrap_or_else(PoisonError::into_inner);
-        let (guard, _) = self.changed.wait_timeout_while(guard, wait, |n| *n <= before).unwrap_or_else(PoisonError::into_inner);
+        let (guard, _) =
+            self.changed.wait_timeout_while(guard, wait, |n| *n <= before).unwrap_or_else(PoisonError::into_inner);
         *guard > before
     }
 }
@@ -220,7 +222,11 @@ impl Worker {
     fn refresh_tray(&self) {
         if let Some(tray) = self.app.try_state::<Tray>() {
             let state = self.state();
-            tray.set_lock_enabled(tray::lock_enabled(state.has_session_key(), state.has_keep_file(), state.passwordless()));
+            tray.set_lock_enabled(tray::lock_enabled(
+                state.has_session_key(),
+                state.has_keep_file(),
+                state.passwordless(),
+            ));
         }
     }
 
@@ -408,7 +414,14 @@ impl Worker {
 pub fn spawn(app: AppHandle, destroyed: Arc<Destroyed>, seen: Arc<MainSeen>) -> std::io::Result<Sender<Op>> {
     let (tx, rx): (Sender<Op>, Receiver<Op>) = mpsc::channel();
     std::thread::Builder::new().name("akari-lifecycle".into()).spawn(move || {
-        let mut worker = Worker { app, destroyed, seen, shown: false, quitting: false, dialog_open: Arc::new(AtomicBool::new(false)) };
+        let mut worker = Worker {
+            app,
+            destroyed,
+            seen,
+            shown: false,
+            quitting: false,
+            dialog_open: Arc::new(AtomicBool::new(false)),
+        };
         for op in rx {
             worker.handle(op);
         }

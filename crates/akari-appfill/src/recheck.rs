@@ -166,7 +166,10 @@ pub(crate) mod tests {
         );
         assert_eq!(window_detail(|n| n.window.as_mut().unwrap().class = "Other".into()), (t, Detail::ClassDiffers));
         assert_eq!(window_detail(|n| n.window.as_mut().unwrap().minimized = true), (t, Detail::Minimized));
-        assert_eq!(window_detail(|n| n.input_desktop_default = Some(false)), (Reason::OtherDesktop, Detail::DesktopNotDefault));
+        assert_eq!(
+            window_detail(|n| n.input_desktop_default = Some(false)),
+            (Reason::OtherDesktop, Detail::DesktopNotDefault)
+        );
         assert_eq!(window_detail(|n| n.input_desktop_default = None), (Reason::OtherDesktop, Detail::DesktopUnknown));
     }
 
@@ -199,7 +202,10 @@ pub(crate) mod tests {
             documents: vec![DocumentProbe { runtime_id: RuntimeId(vec![42, 9]), scheme: DocScheme::from_value(url) }],
             reached_window: true,
         };
-        assert_eq!(focus_detail(|p| p.ancestry = doc("https://example.com/")), (Reason::WebContent, Detail::DocumentScheme));
+        assert_eq!(
+            focus_detail(|p| p.ancestry = doc("https://example.com/")),
+            (Reason::WebContent, Detail::DocumentScheme)
+        );
         assert_eq!(focus_detail(|p| p.ancestry = doc("about:blank")), (Reason::WebContent, Detail::DocumentScheme));
         assert_eq!(focus_detail(|p| p.ancestry = doc("")), (Reason::WebContent, Detail::DocumentUnreadable));
         assert_eq!(
@@ -221,7 +227,10 @@ pub(crate) mod tests {
         let snap = snapshot();
         let mut probe = edit_probe();
         probe.ancestry = AncestryProbe {
-            documents: vec![DocumentProbe { runtime_id: RuntimeId(vec![42, 9]), scheme: DocScheme::from_value("file:///C:/a.html") }],
+            documents: vec![DocumentProbe {
+                runtime_id: RuntimeId(vec![42, 9]),
+                scheme: DocScheme::from_value("file:///C:/a.html"),
+            }],
             reached_window: true,
         };
         let fresh = focus(&snap, &probe).unwrap();

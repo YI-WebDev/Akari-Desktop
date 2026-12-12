@@ -8,7 +8,9 @@ use crate::field::EditScan;
 use crate::matching::{AppLink, IndexItem};
 use crate::secret::{Secret, SecretPayload};
 use crate::signer::SignatureResult;
-use crate::snapshot::{ElementProbe, FocusRecord, OwnFacts, ProcessFacts, ProcessIdentity, RuntimeId, TokenFacts, WindowFacts, WindowId};
+use crate::snapshot::{
+    ElementProbe, FocusRecord, OwnFacts, ProcessFacts, ProcessIdentity, RuntimeId, TokenFacts, WindowFacts, WindowId,
+};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -53,7 +55,9 @@ pub enum ProcessError {
     Token,
     /// The token was read but the path or the creation time was not. The
     /// token is passed on so the privilege check still runs first.
-    Image { token: TokenFacts },
+    Image {
+        token: TokenFacts,
+    },
     Timeout,
 }
 
@@ -99,7 +103,14 @@ pub trait Uia: Send + Sync {
     /// or `edits` call. With `read_back`, the value is read again and
     /// compared inside the implementation; it must refuse to read a field
     /// whose `IsPassword` is true.
-    fn set_value(&self, window: WindowId, target: &RuntimeId, value: &Secret, read_back: bool, budget: Duration) -> Result<ReadBack, UiaError>;
+    fn set_value(
+        &self,
+        window: WindowId,
+        target: &RuntimeId,
+        value: &Secret,
+        read_back: bool,
+        budget: Duration,
+    ) -> Result<ReadBack, UiaError>;
 }
 
 /// The `appfill/index` reply (§9.7).

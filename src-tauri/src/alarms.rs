@@ -129,7 +129,11 @@ mod tests {
         assert!(a.take_due(t0 + Duration::from_secs(59)).is_empty());
         a.create(AUTOLOCK_ALARM, Duration::from_secs(120), t0);
         assert!(a.take_due(t0 + Duration::from_secs(61)).is_empty(), "re-creating extends the deadline");
-        assert_eq!(a.take_due(t0 + Duration::from_secs(600)), vec![AUTOLOCK_ALARM.to_string()], "overdue fires (after sleep)");
+        assert_eq!(
+            a.take_due(t0 + Duration::from_secs(600)),
+            vec![AUTOLOCK_ALARM.to_string()],
+            "overdue fires (after sleep)"
+        );
         assert!(a.take_due(t0 + Duration::from_secs(700)).is_empty(), "fires only once");
     }
 

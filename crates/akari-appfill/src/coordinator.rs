@@ -105,7 +105,10 @@ pub struct Chosen {
 enum Target {
     Fill(Snapshot),
     /// Not fillable for `why`, but the copy hint is offered.
-    Copy { target: PartialTarget, why: Refusal },
+    Copy {
+        target: PartialTarget,
+        why: Refusal,
+    },
     /// The quick search window. No app was looked at, so there is nothing to
     /// identify, link or fill: only copying.
     Search,
@@ -154,7 +157,8 @@ fn app_view(process: Option<&ProcessFacts>, signature: Option<&SignatureResult>,
         .find(|s| !s.is_empty())
         .unwrap_or(&exe)
         .to_string();
-    let mut warnings: Vec<WarningCode> = app_warning(signature).iter().map(|w| w.code()).chain(rows.iter().filter_map(|r| r.warning)).collect();
+    let mut warnings: Vec<WarningCode> =
+        app_warning(signature).iter().map(|w| w.code()).chain(rows.iter().filter_map(|r| r.warning)).collect();
     warnings.sort();
     warnings.dedup();
     Some(AppView {
@@ -192,11 +196,15 @@ fn list_view(target: &Target, index: &Index, ticket: TicketId) -> PickerView {
     // Without a process and a signature result the app is not identified, so
     // nothing counts as linked.
     let match_target = match (&exe, signature) {
-        (Some(exe), Some(signature)) => Some(MatchTarget { exe, signature, window_title: window.map_or("", |w| &w.title) }),
+        (Some(exe), Some(signature)) => {
+            Some(MatchTarget { exe, signature, window_title: window.map_or("", |w| &w.title) })
+        }
         _ => None,
     };
     let (kind, refusal, field, password_field_found) = match target {
-        Target::Fill(s) => (ViewKind::Fill, None, Some(s.focused.kind()), matches!(s.password_guess, PasswordGuess::Found(_))),
+        Target::Fill(s) => {
+            (ViewKind::Fill, None, Some(s.focused.kind()), matches!(s.password_guess, PasswordGuess::Found(_)))
+        }
         Target::Copy { why, .. } => (ViewKind::Copy, Some(*why), None, false),
         Target::Search => (ViewKind::Search, None, None, false),
     };
@@ -256,13 +264,19 @@ impl Coordinator {
         self.hotkey_inner(hwnd, early)
     }
 
-    fn hotkey_inner(&self, hwnd: Option<WindowId>, early: &mut dyn FnMut(&WindowFacts, &ProcessFacts)) -> HotkeyOutcome {
+    fn hotkey_inner(
+        &self,
+        hwnd: Option<WindowId>,
+        early: &mut dyn FnMut(&WindowFacts, &ProcessFacts),
+    ) -> HotkeyOutcome {
         let hotkey_at = self.engine.ports().clock.now();
         // The judgement comes before the lock question: a target that will
         // not be filled never asks for the master password (§2.3).
         let (target, mode) = match self.engine.capture(hwnd, hotkey_at, early) {
             Ok(snapshot) => (Target::Fill(snapshot), Mode::Fill),
-            Err(e) if e.refusal.reason.alternative() == Alternative::Copy => (Target::Copy { target: e.target, why: e.refusal }, Mode::Copy),
+            Err(e) if e.refusal.reason.alternative() == Alternative::Copy => {
+                (Target::Copy { target: e.target, why: e.refusal }, Mode::Copy)
+            }
             Err(e) => {
                 // An older ticket (waiting for an unlock) ends here too.
                 self.lock().tickets.revoke(RevokeCause::Cancelled);
@@ -335,7 +349,11 @@ impl Coordinator {
         if let (Some(window), Some(process), _) = target.identity() {
             if !self.engine.still_there(window, process) {
                 self.lock().tickets.revoke(RevokeCause::Cancelled);
-                return self.show(info_view(Refusal::new(Reason::TargetChanged, Detail::WindowGone), None, UiPrefs::default()));
+                return self.show(info_view(
+                    Refusal::new(Reason::TargetChanged, Detail::WindowGone),
+                    None,
+                    UiPrefs::default(),
+                ));
             }
         }
         let index = match self.relay.index() {
@@ -418,7 +436,14 @@ impl Coordinator {
     /// `appfill_choose`. `Err`: not accepted, nothing happened (and unless the
     /// ticket itself was bad, it can still be used). `Ok`: the ticket is
     /// spent and the result says what was entered. Blocks.
-    pub fn choose(&self, ticket: &str, item_id: &str, kind: SecretKind, link: bool, caller_label: &str) -> Result<Chosen, Refusal> {
+    pub fn choose(
+        &self,
+        ticket: &str,
+        item_id: &str,
+        kind: SecretKind,
+        link: bool,
+        caller_label: &str,
+    ) -> Result<Chosen, Refusal> {
         let target = {
             let mut inner = self.lock();
             Self::listed(&inner, item_id)?;
@@ -486,7 +511,9 @@ impl Coordinator {
         let payload = self.relay.secret(item_id, kind).map_err(relay_refusal)?;
         // The vault must answer what was asked, nothing else.
         match (kind, &payload) {
-            (SecretKind::Login, SecretPayload::Login { .. }) | (SecretKind::Totp, SecretPayload::Totp { .. }) => Ok(payload),
+            (SecretKind::Login, SecretPayload::Login { .. }) | (SecretKind::Totp, SecretPayload::Totp { .. }) => {
+                Ok(payload)
+            }
             _ => Err(Refusal::new(Reason::RelayFailed, Detail::RelayShape)),
         }
     }
@@ -494,7 +521,14 @@ impl Coordinator {
     /// `appfill_copy`: hands back the one value to put on the clipboard (the
     /// app's clipboard code adds the history exclusion and the timed clear).
     /// Never touches the target window. Blocks.
-    pub fn copy(&self, ticket: &str, item_id: &str, field: CopyField, link: bool, caller_label: &str) -> Result<Secret, Refusal> {
+    pub fn copy(
+        &self,
+        ticket: &str,
+        item_id: &str,
+        field: CopyField,
+        link: bool,
+        caller_label: &str,
+    ) -> Result<Secret, Refusal> {
         let target = {
             let mut inner = self.lock();
             Self::listed(&inner, item_id)?;
@@ -645,7 +679,10 @@ mod tests {
     fn an_unsigned_app_is_warned_about_every_time() {
         let w = World::login_form();
         w.edit(|s| s.signature = SignatureResult::None);
-        w.relay_items(vec![linked_item("was-signed", "Example", Some("Example Corp")), linked_item("never-signed", "Example 2", None)]);
+        w.relay_items(vec![
+            linked_item("was-signed", "Example", Some("Example Corp")),
+            linked_item("never-signed", "Example 2", None),
+        ]);
         let view = show(w.hotkey());
         let app = view.app.unwrap();
         assert_eq!(app.signature, "none");
@@ -662,7 +699,10 @@ mod tests {
         w.relay_items(vec![linked_item("strong", "Example", Some("Example Corp"))]);
         w.edit(|s| {
             s.el("user").probe.ancestry = AncestryProbe {
-                documents: vec![DocumentProbe { runtime_id: crate::snapshot::RuntimeId(vec![7]), scheme: DocScheme::from_value("https://example.com/") }],
+                documents: vec![DocumentProbe {
+                    runtime_id: crate::snapshot::RuntimeId(vec![7]),
+                    scheme: DocScheme::from_value("https://example.com/"),
+                }],
                 reached_window: true,
             }
         });
@@ -714,11 +754,23 @@ mod tests {
 
         // It copies, more than once, and UI Automation is never involved.
         let c = w.coordinator();
-        assert_eq!(c.copy(ticket(&view), "strong", CopyField::Password, false, PICKER_LABEL).unwrap().expose(), "pw-of-strong");
-        assert_eq!(c.copy(ticket(&view), "strong", CopyField::Username, false, PICKER_LABEL).unwrap().expose(), "user-secret-of-strong");
-        assert_eq!(c.copy(ticket(&view), "other", CopyField::Totp, false, PICKER_LABEL).unwrap().expose(), "code-of-other");
+        assert_eq!(
+            c.copy(ticket(&view), "strong", CopyField::Password, false, PICKER_LABEL).unwrap().expose(),
+            "pw-of-strong"
+        );
+        assert_eq!(
+            c.copy(ticket(&view), "strong", CopyField::Username, false, PICKER_LABEL).unwrap().expose(),
+            "user-secret-of-strong"
+        );
+        assert_eq!(
+            c.copy(ticket(&view), "other", CopyField::Totp, false, PICKER_LABEL).unwrap().expose(),
+            "code-of-other"
+        );
         assert!(!w.all_calls().iter().any(|c| c.starts_with("uia.") || c == "restore"));
-        assert_eq!(c.copy(ticket(&view), "strong", CopyField::Password, false, "main").unwrap_err().detail, Detail::WrongWindow);
+        assert_eq!(
+            c.copy(ticket(&view), "strong", CopyField::Password, false, "main").unwrap_err().detail,
+            Detail::WrongWindow
+        );
     }
 
     #[test]
@@ -727,7 +779,11 @@ mod tests {
         w.relay_items(vec![item("other", "Other"), linked_item("strong", "Example", Some("Example Corp"))]);
         let view = show(w.coordinator().search());
         assert_eq!(view.kind, ViewKind::Search);
-        assert_eq!((view.reason, view.detail, view.field, view.app.as_ref()), (None, None, None, None), "no app was looked at");
+        assert_eq!(
+            (view.reason, view.detail, view.field, view.app.as_ref()),
+            (None, None, None, None),
+            "no app was looked at"
+        );
         assert_eq!((view.linkable, view.linked), (false, 0), "nothing counts as linked");
         assert_eq!(view.rows.len(), 2);
         assert_eq!(w.coordinator().anchor(), None);
@@ -741,16 +797,28 @@ mod tests {
         let early = c.copy(ticket(&view), "strong", CopyField::Password, false, PICKER_LABEL).unwrap_err();
         assert_eq!(early.reason, Reason::TooEarly);
         w.picker_up();
-        assert_eq!(c.copy(ticket(&view), "strong", CopyField::Password, false, PICKER_LABEL).unwrap().expose(), "pw-of-strong");
-        assert_eq!(c.copy(ticket(&view), "strong", CopyField::Username, false, PICKER_LABEL).unwrap().expose(), "user-secret-of-strong");
-        assert_eq!(c.copy(ticket(&view), "other", CopyField::Totp, false, PICKER_LABEL).unwrap().expose(), "code-of-other");
+        assert_eq!(
+            c.copy(ticket(&view), "strong", CopyField::Password, false, PICKER_LABEL).unwrap().expose(),
+            "pw-of-strong"
+        );
+        assert_eq!(
+            c.copy(ticket(&view), "strong", CopyField::Username, false, PICKER_LABEL).unwrap().expose(),
+            "user-secret-of-strong"
+        );
+        assert_eq!(
+            c.copy(ticket(&view), "other", CopyField::Totp, false, PICKER_LABEL).unwrap().expose(),
+            "code-of-other"
+        );
         // "Link this app" has no app to link to.
         c.copy(ticket(&view), "strong", CopyField::Password, true, PICKER_LABEL).unwrap();
         assert!(w.relay_links().is_empty());
         // A search ticket never fills, and only the picker may use it.
         let e = c.choose(ticket(&view), "strong", SecretKind::Login, false, PICKER_LABEL).unwrap_err();
         assert_eq!((e.reason, e.detail), (Reason::InvalidTicket, Detail::WrongMode));
-        assert_eq!(c.copy(ticket(&view), "strong", CopyField::Password, false, "main").unwrap_err().detail, Detail::WrongWindow);
+        assert_eq!(
+            c.copy(ticket(&view), "strong", CopyField::Password, false, "main").unwrap_err().detail,
+            Detail::WrongWindow
+        );
         assert!(!w.all_calls().iter().any(|c| c.starts_with("uia.") || c == "restore"));
     }
 
@@ -763,7 +831,10 @@ mod tests {
         w.picker_up();
         w.edit(|s| s.foreground = Some(w.hwnd()));
         assert!(!w.coordinator().picker_focus_changed());
-        assert_eq!(w.coordinator().copy(ticket(&view), "other", CopyField::Password, false, PICKER_LABEL).unwrap_err().reason, Reason::InvalidTicket);
+        assert_eq!(
+            w.coordinator().copy(ticket(&view), "other", CopyField::Password, false, PICKER_LABEL).unwrap_err().reason,
+            Reason::InvalidTicket
+        );
         // A lock.
         let view = show(w.coordinator().search());
         w.picker_up();
@@ -790,7 +861,10 @@ mod tests {
         // A list that is up is not replaced, by either shortcut.
         assert_eq!(w.coordinator().search(), HotkeyOutcome::Ignored);
         assert_eq!(w.hotkey(), HotkeyOutcome::Ignored);
-        assert_eq!(w.coordinator().copy(ticket(&view), "other", CopyField::Password, false, PICKER_LABEL).unwrap().expose(), "pw-of-other");
+        assert_eq!(
+            w.coordinator().copy(ticket(&view), "other", CopyField::Password, false, PICKER_LABEL).unwrap().expose(),
+            "pw-of-other"
+        );
         // Closed: the next search gets a new ticket.
         w.coordinator().picker_closed();
         let again = show(w.coordinator().search());
@@ -858,7 +932,13 @@ mod tests {
         let view = open(&w);
         let chosen = w.coordinator().choose(ticket(&view), "a", SecretKind::Login, true, PICKER_LABEL).unwrap();
         assert_eq!(chosen.linked, Some(true));
-        assert_eq!(w.relay_links(), [("a".to_string(), AppLink { exe: "example.exe".into(), signer: Some("Example Corp".into()), title: None })]);
+        assert_eq!(
+            w.relay_links(),
+            [(
+                "a".to_string(),
+                AppLink { exe: "example.exe".into(), signer: Some("Example Corp".into()), title: None }
+            )]
+        );
     }
 
     #[test]
@@ -896,10 +976,19 @@ mod tests {
         let view = open(&w);
         let c = w.coordinator();
         for label in ["main", "appfill", ""] {
-            assert_eq!(c.choose(ticket(&view), "a", SecretKind::Login, false, label).unwrap_err().detail, Detail::WrongWindow);
+            assert_eq!(
+                c.choose(ticket(&view), "a", SecretKind::Login, false, label).unwrap_err().detail,
+                Detail::WrongWindow
+            );
         }
-        assert_eq!(c.choose(&"f".repeat(32), "a", SecretKind::Login, false, PICKER_LABEL).unwrap_err().detail, Detail::UnknownTicket);
-        assert_eq!(c.choose(ticket(&view), "not-listed", SecretKind::Login, false, PICKER_LABEL).unwrap_err().detail, Detail::UnknownItem);
+        assert_eq!(
+            c.choose(&"f".repeat(32), "a", SecretKind::Login, false, PICKER_LABEL).unwrap_err().detail,
+            Detail::UnknownTicket
+        );
+        assert_eq!(
+            c.choose(ticket(&view), "not-listed", SecretKind::Login, false, PICKER_LABEL).unwrap_err().detail,
+            Detail::UnknownItem
+        );
         assert_eq!(w.relay_calls(), ["index"]);
         assert!(c.choose(ticket(&view), "a", SecretKind::Login, false, PICKER_LABEL).is_ok());
     }
@@ -914,11 +1003,17 @@ mod tests {
         w.edit(|s| s.foreground = Some(PICKER));
         c.picker_shown(PICKER);
         w.advance(VISIBLE_FOR - Duration::from_millis(1));
-        assert_eq!(c.choose(ticket(&view), "a", SecretKind::Login, false, PICKER_LABEL).unwrap_err().reason, Reason::TooEarly);
+        assert_eq!(
+            c.choose(ticket(&view), "a", SecretKind::Login, false, PICKER_LABEL).unwrap_err().reason,
+            Reason::TooEarly
+        );
         w.advance(Duration::from_millis(1));
         // Long enough, but another app's window covers it right now.
         w.edit(|s| s.foreground = Some(WindowId(0x4444)));
-        assert_eq!(c.choose(ticket(&view), "a", SecretKind::Login, false, PICKER_LABEL).unwrap_err().detail, Detail::PickerNotForeground);
+        assert_eq!(
+            c.choose(ticket(&view), "a", SecretKind::Login, false, PICKER_LABEL).unwrap_err().detail,
+            Detail::PickerNotForeground
+        );
         assert_eq!(w.relay_calls(), ["index"]);
     }
 
@@ -1056,7 +1151,10 @@ mod tests {
             });
             let refused = c.copy(ticket(&view), "strong", CopyField::Password, true, PICKER_LABEL).unwrap_err();
             assert_eq!(refused, Refusal::bare(Reason::Locked));
-            assert!(!w.relay_calls().iter().any(|c| c.starts_with("link")), "nothing is linked for a copy that did not happen");
+            assert!(
+                !w.relay_calls().iter().any(|c| c.starts_with("link")),
+                "nothing is linked for a copy that did not happen"
+            );
         }
     }
 
@@ -1075,7 +1173,10 @@ mod tests {
             });
             let refused = c.copy(ticket(&view), "other", CopyField::Password, true, PICKER_LABEL).unwrap_err();
             assert_eq!(refused, Refusal::bare(Reason::Locked));
-            assert!(w.relay_calls().iter().any(|c| c.starts_with("link")), "the lock came while the link was being saved");
+            assert!(
+                w.relay_calls().iter().any(|c| c.starts_with("link")),
+                "the lock came while the link was being saved"
+            );
         }
     }
 
@@ -1123,7 +1224,10 @@ mod tests {
         let w = World::login_form();
         w.relay_fail_index(Some(RelayError::Timeout));
         let view = show(w.hotkey());
-        assert_eq!((view.kind, view.reason, view.detail), (ViewKind::Info, Some(Reason::RelayFailed), Some(Detail::RelayTimeout)));
+        assert_eq!(
+            (view.kind, view.reason, view.detail),
+            (ViewKind::Info, Some(Reason::RelayFailed), Some(Detail::RelayTimeout))
+        );
 
         let w = World::login_form();
         w.relay_items(vec![item("a", "A")]);

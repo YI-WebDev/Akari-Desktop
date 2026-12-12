@@ -8,13 +8,14 @@ use crate::engine::{CaptureRefusal, Engine, FillOutcome, Ports};
 use crate::field::{EditFacts, EditScan};
 use crate::matching::{AppLink, IndexItem};
 use crate::ports::{
-    Foreground, Index, ProcessError, ProcessInfo, ReadBack, RelayError, RestoreError, SecretKind, SignerCheck, Uia, UiaError, UiPrefs, VaultRelay,
+    Foreground, Index, ProcessError, ProcessInfo, ReadBack, RelayError, RestoreError, SecretKind, SignerCheck, UiPrefs,
+    Uia, UiaError, VaultRelay,
 };
 use crate::secret::{Secret, SecretPayload};
 use crate::signer::SignatureResult;
 use crate::snapshot::{
-    ControlKind, ElementProbe, FocusRecord, OwnFacts, ProcessFacts, ProcessIdentity, Rect, RuntimeId, Snapshot, TokenFacts, VersionInfo, WindowFacts,
-    WindowId,
+    ControlKind, ElementProbe, FocusRecord, OwnFacts, ProcessFacts, ProcessIdentity, Rect, RuntimeId, Snapshot,
+    TokenFacts, VersionInfo, WindowFacts, WindowId,
 };
 use crate::ticket::{OsEntropy, VISIBLE_FOR};
 use crate::web::{AncestryProbe, DocScheme, DocumentProbe};
@@ -266,7 +267,14 @@ impl Uia for FakeUia {
         Ok(EditScan { edits, focused_index, truncated: false })
     }
 
-    fn set_value(&self, _window: WindowId, target: &RuntimeId, value: &Secret, read_back: bool, _budget: Duration) -> Result<ReadBack, UiaError> {
+    fn set_value(
+        &self,
+        _window: WindowId,
+        target: &RuntimeId,
+        value: &Secret,
+        read_back: bool,
+        _budget: Duration,
+    ) -> Result<ReadBack, UiaError> {
         let mut s = self.state.lock().unwrap();
         let Some(index) = s.elements.iter().position(|e| &e.probe.runtime_id == target) else {
             return Err(UiaError::UnknownElement);
@@ -394,7 +402,10 @@ pub(crate) fn item(id: &str, title: &str) -> IndexItem {
 
 /// A login linked to `example.exe` with the given signer.
 pub(crate) fn linked_item(id: &str, title: &str, signer: Option<&str>) -> IndexItem {
-    IndexItem { apps: vec![AppLink { exe: "example.exe".into(), signer: signer.map(Into::into), title: None }], ..item(id, title) }
+    IndexItem {
+        apps: vec![AppLink { exe: "example.exe".into(), signer: signer.map(Into::into), title: None }],
+        ..item(id, title)
+    }
 }
 
 /// One fake PC: the target window, Akari's engine and coordinator on top of
@@ -414,7 +425,13 @@ impl World {
     }
 
     pub fn process_with(token: TokenFacts, exe_path: &str) -> ProcessFacts {
-        ProcessFacts { pid: TARGET_PID, created: 133_000_000_000_000_000, token, exe_path: exe_path.into(), version: VersionInfo::default() }
+        ProcessFacts {
+            pid: TARGET_PID,
+            created: 133_000_000_000_000_000,
+            token,
+            exe_path: exe_path.into(),
+            version: VersionInfo::default(),
+        }
     }
 
     /// User name above one password field, the user name focused.
@@ -427,7 +444,10 @@ impl World {
         let mut webuser = element("webuser", 91, false, 10);
         webuser.in_tree = false;
         webuser.probe.ancestry = AncestryProbe {
-            documents: vec![DocumentProbe { runtime_id: RuntimeId(vec![42, 900]), scheme: DocScheme::from_value("https://example.com/login") }],
+            documents: vec![DocumentProbe {
+                runtime_id: RuntimeId(vec![42, 900]),
+                scheme: DocScheme::from_value("https://example.com/login"),
+            }],
             reached_window: true,
         };
         Self::with_elements(vec![element("user", 1, false, 10), element("pass", 2, true, 50), button, webuser])
@@ -487,7 +507,11 @@ impl World {
             signer: Arc::new(FakeSigner { state: state.clone(), calls: signer_calls.clone() }),
         };
         let relay = Arc::new(Mutex::new(RelayState::default()));
-        let coordinator = Arc::new(Coordinator::new(Engine::new(ports.clone()), Arc::new(FakeRelay(relay.clone())), Arc::new(OsEntropy)));
+        let coordinator = Arc::new(Coordinator::new(
+            Engine::new(ports.clone()),
+            Arc::new(FakeRelay(relay.clone())),
+            Arc::new(OsEntropy),
+        ));
         World { state, relay, clock, signer_calls, engine: Engine::new(ports), coordinator }
     }
 

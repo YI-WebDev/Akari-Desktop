@@ -77,7 +77,9 @@ impl Request {
             Request::Secret { item_id, kind } => json!({ "itemId": item_id, "kind": kind_name(*kind) }),
             Request::Used { item_id } => json!({ "itemId": item_id }),
             // The title is never taken from the window (§8.6).
-            Request::Link { item_id, app } => json!({ "itemId": item_id, "app": { "exe": app.exe, "signer": app.signer, "title": null } }),
+            Request::Link { item_id, app } => {
+                json!({ "itemId": item_id, "app": { "exe": app.exe, "signer": app.signer, "title": null } })
+            }
         };
         if let (Some(event), Value::Object(extra)) = (event.as_object_mut(), extra) {
             event.extend(extra);
@@ -212,7 +214,12 @@ impl Relay {
         Self::with_waits(page, entropy, REQUEST_WAIT, PAGE_WAIT)
     }
 
-    pub fn with_waits(page: Arc<dyn Page>, entropy: Arc<dyn Entropy>, request_wait: Duration, page_wait: Duration) -> Self {
+    pub fn with_waits(
+        page: Arc<dyn Page>,
+        entropy: Arc<dyn Entropy>,
+        request_wait: Duration,
+        page_wait: Duration,
+    ) -> Self {
         Relay { page, entropy, pending: Mutex::new(None), request_wait, page_wait }
     }
 
@@ -272,7 +279,11 @@ impl Relay {
             let mut pending = self.pending();
             let matches = caller_label == MAIN_LABEL && pending.as_ref().is_some_and(|p| same_id(&p.id, req_id));
             // Taken out here: the id works once.
-            if matches { pending.take() } else { None }
+            if matches {
+                pending.take()
+            } else {
+                None
+            }
         };
         let Some(open) = open else {
             if let Some(data) = data {
@@ -398,7 +409,11 @@ mod tests {
 
     #[test]
     fn only_the_four_requests_exist_and_they_carry_no_secret() {
-        let app = AppLink { exe: "example.exe".into(), signer: Some("Example Corp".into()), title: Some("from the window".into()) };
+        let app = AppLink {
+            exe: "example.exe".into(),
+            signer: Some("Example Corp".into()),
+            title: Some("from the window".into()),
+        };
         let all = [
             Request::Index,
             Request::Secret { item_id: "a".into(), kind: SecretKind::Login },
@@ -407,12 +422,15 @@ mod tests {
         ];
         assert_eq!(all.iter().map(Request::name).collect::<Vec<_>>(), ALLOWED);
         assert_eq!(all[0].event("r"), json!({ "type": "appfill", "reqId": "r", "request": "appfill/index" }));
-        assert_eq!(all[1].event("r"), json!({ "type": "appfill", "reqId": "r", "request": "appfill/secret", "itemId": "a", "kind": "login" }));
         assert_eq!(
-            Request::Secret { item_id: "a".into(), kind: SecretKind::Totp }.event("r")["kind"],
-            "totp"
+            all[1].event("r"),
+            json!({ "type": "appfill", "reqId": "r", "request": "appfill/secret", "itemId": "a", "kind": "login" })
         );
-        assert_eq!(all[2].event("r"), json!({ "type": "appfill", "reqId": "r", "request": "appfill/used", "itemId": "a" }));
+        assert_eq!(Request::Secret { item_id: "a".into(), kind: SecretKind::Totp }.event("r")["kind"], "totp");
+        assert_eq!(
+            all[2].event("r"),
+            json!({ "type": "appfill", "reqId": "r", "request": "appfill/used", "itemId": "a" })
+        );
         assert_eq!(
             all[3].event("r"),
             json!({ "type": "appfill", "reqId": "r", "request": "appfill/link", "itemId": "a", "app": { "exe": "example.exe", "signer": "Example Corp", "title": null } }),
@@ -448,9 +466,14 @@ mod tests {
             assert!(!relay.reply("picker", req_id, true, secret(), None), "the right id from the wrong window");
             assert!(!relay.reply("", req_id, true, secret(), None));
             assert!(relay.reply("main", req_id, true, Some(json!({ "username": "alice", "password": "first" })), None));
-            assert!(!relay.reply("main", req_id, true, Some(json!({ "username": "mallory", "password": "second" })), None), "the id works once");
+            assert!(
+                !relay.reply("main", req_id, true, Some(json!({ "username": "mallory", "password": "second" })), None),
+                "the id works once"
+            );
         });
-        let SecretPayload::Login { username, password } = relay.secret("a", SecretKind::Login).unwrap() else { panic!("a login") };
+        let SecretPayload::Login { username, password } = relay.secret("a", SecretKind::Login).unwrap() else {
+            panic!("a login")
+        };
         assert_eq!((username.expose(), password.expose()), ("alice", "first"));
 
         // The page answers after Rust has given up: nothing is open any more.
@@ -492,7 +515,13 @@ mod tests {
     fn nothing_of_a_reply_shows_in_debug_output() {
         let (page, relay) = relay();
         answer_with(&page, &relay, |relay, req_id, _| {
-            relay.reply("main", req_id, true, Some(json!({ "username": "alice-test", "password": "hunter2-test" })), None);
+            relay.reply(
+                "main",
+                req_id,
+                true,
+                Some(json!({ "username": "alice-test", "password": "hunter2-test" })),
+                None,
+            );
         });
         let text = format!("{:?}", relay.secret("a", SecretKind::Login));
         assert!(!text.contains("hunter2-test") && !text.contains("alice-test"), "{text}");
@@ -539,10 +568,20 @@ mod tests {
             relay.reply("main", req_id, false, None, Some("LOCKED"));
         });
         assert!(matches!(relay.secret("a", SecretKind::Login), Err(RelayError::Locked)));
-        assert_eq!(relay.index().map(|i| (i.locked, i.items.len())), Ok((true, 0)), "locked is an answer for the index");
+        assert_eq!(
+            relay.index().map(|i| (i.locked, i.items.len())),
+            Ok((true, 0)),
+            "locked is an answer for the index"
+        );
 
         answer_with(&page, &relay, |relay, req_id, _| {
-            relay.reply("main", req_id, false, Some(json!({ "password": "leaked-test" })), Some("NOT_FOUND: leaked-test"));
+            relay.reply(
+                "main",
+                req_id,
+                false,
+                Some(json!({ "password": "leaked-test" })),
+                Some("NOT_FOUND: leaked-test"),
+            );
         });
         let text = format!("{:?}", relay.secret("a", SecretKind::Login));
         assert_eq!(text, "Err(Failed)");
@@ -570,7 +609,8 @@ mod tests {
     #[test]
     fn a_page_that_goes_away_ends_the_wait_early() {
         let page = Arc::new(FakePage::default());
-        let relay = Relay::with_waits(page.clone(), Arc::new(Counter(AtomicU8::new(0))), Duration::from_secs(30), SHORT);
+        let relay =
+            Relay::with_waits(page.clone(), Arc::new(Counter(AtomicU8::new(0))), Duration::from_secs(30), SHORT);
         page.deaf.store(true, Ordering::SeqCst);
         let started = Instant::now();
         assert_eq!(relay.used("a"), Err(RelayError::Failed));

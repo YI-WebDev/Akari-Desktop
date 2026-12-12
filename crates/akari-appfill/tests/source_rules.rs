@@ -43,7 +43,15 @@ fn no_synthetic_input_anywhere() {
 fn the_library_cannot_log() {
     // No logging crate is a dependency, and nothing prints: a value can only
     // leave through the return values, which are checked elsewhere.
-    let banned = [["print", "ln!"], ["print", "!("], ["dbg", "!("], [" log", "::"], ["(log", "::"], ["tracing", "::"], ["OutputDebug", "String"]];
+    let banned = [
+        ["print", "ln!"],
+        ["print", "!("],
+        ["dbg", "!("],
+        [" log", "::"],
+        ["(log", "::"],
+        ["tracing", "::"],
+        ["OutputDebug", "String"],
+    ];
     for (path, text) in sources("src") {
         for parts in banned {
             let word = parts.concat();
@@ -54,9 +62,12 @@ fn the_library_cannot_log() {
 
 #[test]
 fn the_library_does_not_depend_on_tauri_or_the_network() {
-    let manifest = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).expect("read Cargo.toml");
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).expect("read Cargo.toml");
     // Dependency lines and `windows` feature lines start with the name.
-    for banned in ["tauri", "reqwest", "hyper", "ureq", "log ", "tracing", "\"Win32_Networking", "\"Win32_NetworkManagement"] {
+    for banned in
+        ["tauri", "reqwest", "hyper", "ureq", "log ", "tracing", "\"Win32_Networking", "\"Win32_NetworkManagement"]
+    {
         let used = manifest.lines().any(|line| line.trim_start().starts_with(banned));
         assert!(!used, "Cargo.toml depends on {banned}");
     }

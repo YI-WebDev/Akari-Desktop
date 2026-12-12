@@ -156,11 +156,14 @@ mod win {
     use crate::testenv;
     use tauri::WebviewWindow;
     use windows::Win32::Foundation::{HWND, POINT, RECT};
-    use windows::Win32::Graphics::Gdi::{CreateRectRgn, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::Graphics::Gdi::{
+        CreateRectRgn, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsHungAppWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos,
-        ShowWindow, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsHungAppWindow, IsWindowVisible,
+        SetForegroundWindow, SetWindowPos, ShowWindow, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_SHOWNOACTIVATE,
     };
 
     fn hwnd_of(id: WindowId) -> HWND {
@@ -315,12 +318,18 @@ mod tests {
         assert_eq!(place(Some(field(500, 300)), None, WORK, W, MENU), Placement { x: 500, y: 330, above: false });
         // Exactly fitting still goes below.
         let lowest = 1040 - MENU - GAP - 24;
-        assert_eq!(place(Some(field(500, lowest)), None, WORK, W, MENU), Placement { x: 500, y: 1040 - MENU, above: false });
+        assert_eq!(
+            place(Some(field(500, lowest)), None, WORK, W, MENU),
+            Placement { x: 500, y: 1040 - MENU, above: false }
+        );
     }
 
     #[test]
     fn above_the_field_when_there_is_no_room_below() {
-        assert_eq!(place(Some(field(500, 800)), None, WORK, W, MENU), Placement { x: 500, y: 800 - GAP - MENU, above: true });
+        assert_eq!(
+            place(Some(field(500, 800)), None, WORK, W, MENU),
+            Placement { x: 500, y: 800 - GAP - MENU, above: true }
+        );
         // When the menu turns out shorter, it moves down to end right above the field.
         assert_eq!(above_y(field(500, 800), WORK, 200), 800 - GAP - 200);
         assert_eq!(above_y(field(500, 100), WORK, 200), 0, "never above the work area");
@@ -347,8 +356,14 @@ mod tests {
     #[test]
     fn without_a_field_it_goes_to_the_middle_of_the_target_window() {
         let target = Rect { left: 400, top: 200, right: 1200, bottom: 800 };
-        assert_eq!(place(None, Some(target), WORK, W, MENU), Placement { x: 400 + (800 - W) / 2, y: 200 + (600 - MENU) / 2, above: false });
-        assert_eq!(place(None, None, WORK, W, MENU), Placement { x: (1920 - W) / 2, y: (1040 - MENU) / 2, above: false });
+        assert_eq!(
+            place(None, Some(target), WORK, W, MENU),
+            Placement { x: 400 + (800 - W) / 2, y: 200 + (600 - MENU) / 2, above: false }
+        );
+        assert_eq!(
+            place(None, None, WORK, W, MENU),
+            Placement { x: (1920 - W) / 2, y: (1040 - MENU) / 2, above: false }
+        );
         // A target window that is mostly off screen: still inside the work area.
         let off = Rect { left: 1800, top: 900, right: 2600, bottom: 1500 };
         assert_eq!(place(None, Some(off), WORK, W, MENU), Placement { x: 1920 - W, y: 1040 - MENU, above: false });

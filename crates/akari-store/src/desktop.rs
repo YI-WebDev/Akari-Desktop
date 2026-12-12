@@ -41,7 +41,14 @@ pub struct DesktopSettings {
 
 impl Default for DesktopSettings {
     fn default() -> Self {
-        Self { lock_on_session_lock: true, lock_on_suspend: true, app_fill: true, shortcut: None, quick_search: true, search_shortcut: None }
+        Self {
+            lock_on_session_lock: true,
+            lock_on_suspend: true,
+            app_fill: true,
+            shortcut: None,
+            quick_search: true,
+            search_shortcut: None,
+        }
     }
 }
 
@@ -310,7 +317,8 @@ mod tests {
     fn a_stored_clash_does_not_block_other_settings() {
         // A fill key chosen before the search existed, on the search's default key.
         let dir = TempDir::new("desk-clash");
-        fs::write(dir.0.join(DESKTOP_FILE_NAME), br#"{"rev":1,"value":{"version":1,"shortcut":"Ctrl+Shift+F8"}}"#).unwrap();
+        fs::write(dir.0.join(DESKTOP_FILE_NAME), br#"{"rev":1,"value":{"version":1,"shortcut":"Ctrl+Shift+F8"}}"#)
+            .unwrap();
         let f = DesktopSettingsFile::new(&dir.0);
         assert!(f.get().unwrap().keys_clash());
         assert!(f.set(&patch(json!({ "lockOnSuspend": false }))).is_ok());
@@ -318,7 +326,11 @@ mod tests {
         let mended = f.set(&patch(json!({ "searchShortcut": "Ctrl+Shift+F7" }))).unwrap();
         assert!(!mended.keys_clash());
         // A stored chosen search key that is the fill key reads as the default.
-        fs::write(dir.0.join(DESKTOP_FILE_NAME), br#"{"rev":1,"value":{"version":1,"searchShortcut":"Ctrl+Shift+F9"}}"#).unwrap();
+        fs::write(
+            dir.0.join(DESKTOP_FILE_NAME),
+            br#"{"rev":1,"value":{"version":1,"searchShortcut":"Ctrl+Shift+F9"}}"#,
+        )
+        .unwrap();
         assert_eq!(f.get().unwrap().search_shortcut, None);
     }
 
@@ -367,7 +379,14 @@ mod tests {
         let s = DesktopSettingsFile::new(&dir.0).get().unwrap();
         assert_eq!(
             s,
-            DesktopSettings { lock_on_session_lock: false, lock_on_suspend: true, app_fill: false, shortcut: None, quick_search: true, search_shortcut: None }
+            DesktopSettings {
+                lock_on_session_lock: false,
+                lock_on_suspend: true,
+                app_fill: false,
+                shortcut: None,
+                quick_search: true,
+                search_shortcut: None
+            }
         );
     }
 
@@ -387,22 +406,62 @@ mod tests {
     fn shortcut_rules() {
         assert!(is_valid_shortcut(DEFAULT_SHORTCUT));
         for ok in [
-            "Ctrl+Shift+F9", "Ctrl+Shift+F10", "Ctrl+F1", "Alt+F13", "Shift+Alt+F6", "Ctrl+Alt+F9", "Ctrl+Shift+Alt+F24", "Ctrl+Alt+F4",
-            "Ctrl+Shift+A", "Ctrl+Shift+9", "Shift+Alt+K", "Shift+Alt+0", "Ctrl+F11", "Ctrl+F24",
+            "Ctrl+Shift+F9",
+            "Ctrl+Shift+F10",
+            "Ctrl+F1",
+            "Alt+F13",
+            "Shift+Alt+F6",
+            "Ctrl+Alt+F9",
+            "Ctrl+Shift+Alt+F24",
+            "Ctrl+Alt+F4",
+            "Ctrl+Shift+A",
+            "Ctrl+Shift+9",
+            "Shift+Alt+K",
+            "Shift+Alt+0",
+            "Ctrl+F11",
+            "Ctrl+F24",
         ] {
             assert!(is_valid_shortcut(ok), "{ok}");
         }
         for bad in [
-            "", "F9", "Shift+F9", "Ctrl+F12", "Ctrl+F25", "Ctrl+F0", "Ctrl+F01", "Shift+Ctrl+F9", "Ctrl+Ctrl+F9", "Ctrl+a", "Ctrl+Space",
-            "Ctrl+;", "Win+F9", "Ctrl+Shift+", "Ctrl++", "ctrl+F9", "Ctrl+Shift+F9+F10", "Ctrl+Shift+Alt+F24+",
+            "",
+            "F9",
+            "Shift+F9",
+            "Ctrl+F12",
+            "Ctrl+F25",
+            "Ctrl+F0",
+            "Ctrl+F01",
+            "Shift+Ctrl+F9",
+            "Ctrl+Ctrl+F9",
+            "Ctrl+a",
+            "Ctrl+Space",
+            "Ctrl+;",
+            "Win+F9",
+            "Ctrl+Shift+",
+            "Ctrl++",
+            "ctrl+F9",
+            "Ctrl+Shift+F9+F10",
+            "Ctrl+Shift+Alt+F24+",
             // The extension's own key.
             "Ctrl+Shift+L",
             // One modifier with a letter or a digit: copy, paste, tabs, menus (finding N-8).
-            "Ctrl+C", "Ctrl+V", "Ctrl+A", "Ctrl+9", "Alt+F", "Alt+D", "Alt+1",
+            "Ctrl+C",
+            "Ctrl+V",
+            "Ctrl+A",
+            "Ctrl+9",
+            "Alt+F",
+            "Alt+D",
+            "Alt+1",
             // AltGr on many layouts, with or without Shift.
-            "Ctrl+Alt+A", "Ctrl+Alt+5", "Ctrl+Shift+Alt+A", "Ctrl+Shift+Alt+7",
+            "Ctrl+Alt+A",
+            "Ctrl+Alt+5",
+            "Ctrl+Shift+Alt+A",
+            "Ctrl+Shift+Alt+7",
             // Close the window, close the document.
-            "Alt+F4", "Shift+Alt+F4", "Ctrl+F4", "Ctrl+Shift+F4",
+            "Alt+F4",
+            "Shift+Alt+F4",
+            "Ctrl+F4",
+            "Ctrl+Shift+F4",
         ] {
             assert!(!is_valid_shortcut(bad), "{bad}");
         }
