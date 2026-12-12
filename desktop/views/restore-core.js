@@ -27,6 +27,16 @@ export class RestoreError extends Error {
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+/**
+ * Whether Akari refused data written by a newer version. Akari says so in `details.newer` (api/public-api.json,
+ * errorDetails) and, for older callers, `e.newer`. Akari before 1.1 set neither when the vault data itself was
+ * newer, only the wording "newer version" (lib/vault/schema.js): kept as the last resort while such a pin is
+ * possible (TECHNICAL-DEBT.md D-DESK-3).
+ */
+export function isNewer(e) {
+  return e?.details?.newer === true || e?.newer === true || /newer version/i.test(String(e?.message));
+}
+
 /** Checks the text with Akari's `parseBackup`: `{ record, attachments, settings }`. */
 export function parseBackup(text) {
   if (typeof text !== 'string' || text.length > MAX_BACKUP_CHARS) throw new RestoreError('TOO_LARGE', 'The file is too large');
@@ -34,7 +44,7 @@ export function parseBackup(text) {
   try {
     parsed = parseAkariBackup(text);
   } catch (e) {
-    if (e?.newer === true) throw new RestoreError('NEWER', 'Written by a newer version of Akari');
+    if (isNewer(e)) throw new RestoreError('NEWER', 'Written by a newer version of Akari');
     throw new RestoreError('NOT_BACKUP', 'Not an Akari backup file');
   }
   if (!isObject(parsed.record)) throw new RestoreError('NOT_BACKUP', 'Not an Akari backup file');
@@ -55,10 +65,7 @@ export async function checkPassword(record, password) {
     await openVaultRecord(record, password);
   } catch (e) {
     if (e?.code === ERR.BAD_PASSWORD) throw new RestoreError('BAD_PASSWORD', 'Wrong master password');
-    // Akari has no error code for this case yet; its message is the only
-    // signal (lib/vault/schema.js migrateData). tests/unit/shim.test.mjs
-    // fails if the wording changes.
-    if (/newer version/i.test(String(e?.message))) throw new RestoreError('NEWER', 'Written by a newer version of Akari');
+    if (isNewer(e)) throw new RestoreError('NEWER', 'Written by a newer version of Akari');
     throw new RestoreError('NOT_BACKUP', 'The vault in this file cannot be read');
   }
 }
