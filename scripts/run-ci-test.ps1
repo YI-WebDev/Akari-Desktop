@@ -43,6 +43,7 @@ try {
         $stdout.GetAwaiter().GetResult()
         $stderr.GetAwaiter().GetResult()
         $result = $process.ExitCode
+        Write-Host "Win32 test executable exit code: $result"
     } finally {
         $process.Dispose()
     }

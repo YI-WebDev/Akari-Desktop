@@ -17,6 +17,7 @@ test('the hosted runner preserves argument boundaries and the exit status of the
   const runner = readFileSync(script, 'utf8');
   assert.match(runner, /\.ArgumentList\.Add\(/);
   assert.match(runner, /\$result = \$process\.ExitCode/);
+  assert.match(runner, /Write-Host "Win32 test executable exit code: \$result"/);
   assert.match(runner, /exit \$result/);
 });
 

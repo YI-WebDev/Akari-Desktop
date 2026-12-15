@@ -55,6 +55,9 @@ const FOCUS_RETRY_WAIT: Duration = Duration::from_millis(50);
 /// that precedes every `SetValue`.
 const ALIVE_TIMEOUT_MS: u32 = 250;
 
+/// Only for closing an idle session. A hung provider must never block exit.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(1);
+
 enum Request {
     Focused { window: isize, focus_override: Option<FocusOverride> },
     Edits { window: isize, focused: FocusRecord },
@@ -75,6 +78,7 @@ struct Job {
 
 struct Live {
     jobs: Sender<Job>,
+    stopped: Receiver<()>,
     /// Set when a request timed out: the worker must stop and, above all,
     /// must not start a `SetValue` any more.
     abandoned: Arc<AtomicBool>,
@@ -171,6 +175,22 @@ impl Default for UiaWorker {
     }
 }
 
+impl Drop for UiaWorker {
+    fn drop(&mut self) {
+        // At the last owner's exit, let the idle worker release its elements
+        // and leave COM before process teardown. Timed-out workers have
+        // already been detached in call(); never wait on the request path.
+        if let Some(worker) = self.live.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
+            drop(worker.jobs);
+            if worker.stopped.recv_timeout(SHUTDOWN_LIMIT).is_err() {
+                // As on a request timeout, leave a stalled worker to exit
+                // on its own and forbid any further work.
+                worker.abandoned.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
 impl Uia for UiaWorker {
     fn focused(&self, window: WindowId, budget: Duration) -> Result<ElementProbe, UiaError> {
         match self.call(Request::Focused { window: window.0, focus_override: self.focus_override() }, budget)? {
@@ -205,13 +225,18 @@ impl Uia for UiaWorker {
 
 fn spawn_worker() -> Live {
     let (jobs, inbox) = mpsc::channel::<Job>();
+    let (done, stopped) = mpsc::channel();
     let abandoned = Arc::new(AtomicBool::new(false));
     let flag = abandoned.clone();
     std::thread::Builder::new()
         .name("akari-uia".into())
-        .spawn(move || worker_main(inbox, flag))
+        .spawn(move || {
+            worker_main(inbox, flag);
+            // No receiver remains if the caller abandoned this worker.
+            let _ = done.send(());
+        })
         .expect("could not start the UI Automation thread");
-    Live { jobs, abandoned }
+    Live { jobs, stopped, abandoned }
 }
 
 fn worker_main(inbox: Receiver<Job>, abandoned: Arc<AtomicBool>) {
@@ -640,5 +665,46 @@ unsafe fn document_scheme(document: &IUIAutomationElement) -> DocScheme {
         let scheme = DocScheme::from_value(&text);
         zeroize::Zeroize::zeroize(&mut text);
         scheme
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_an_idle_worker_waits_for_its_session_to_close() {
+        let uia = UiaWorker::new();
+        // Only an initialized session can reject an unseen id. This check
+        // happens before any window lookup and does not read the focus.
+        let result = uia.set_value(
+            WindowId(0),
+            &RuntimeId(vec![]),
+            &Secret::new("dummy".into()),
+            false,
+            Duration::from_secs(10),
+        );
+        assert_eq!(result, Err(UiaError::UnknownElement));
+        let session = Arc::downgrade(&uia.live.lock().unwrap().as_ref().unwrap().abandoned);
+        drop(uia);
+        assert!(session.upgrade().is_none(), "the UI Automation thread still owns the session");
+    }
+
+    #[test]
+    fn a_stalled_provider_cannot_block_shutdown_indefinitely() {
+        let uia = UiaWorker::new();
+        let (jobs, inbox) = mpsc::channel();
+        let (_stalled, stopped) = mpsc::channel();
+        let abandoned = Arc::new(AtomicBool::new(false));
+        *uia.live.lock().unwrap() = Some(Live { jobs, stopped, abandoned: abandoned.clone() });
+        let (ended, completion) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            drop(uia);
+            ended.send(()).unwrap();
+        });
+        completion.recv_timeout(SHUTDOWN_LIMIT + Duration::from_secs(3)).expect("shutdown blocked");
+        assert!(abandoned.load(Ordering::SeqCst));
+        assert!(matches!(inbox.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        thread.join().unwrap();
     }
 }

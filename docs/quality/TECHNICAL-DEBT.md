@@ -11,5 +11,5 @@ Akari と共通の負債は Akari の `docs/quality/TECHNICAL-DEBT.md` にもあ
 | D-DESK-4 | `unsafe` のうち約 15 か所に `// SAFETY:` の説明が無い（監査の P3-10） | `crates/akari-appfill/src/win/*`, `signer.rs` | 既存のコード | 説明を書き、`clippy::undocumented_unsafe_blocks` を有効にする | 中 |
 | D-DESK-5 | コードのコメントが、リポジトリに無い手元の設計文書（docs 直下の ARCHITECTURE.md、UI-SHARING.md、APP-FILL.md、upstream-changes.md）を約 100 か所で参照している | Rust・JS のコメント | 所有者の手元にだけある文書。この作業では中身を確かめられない | 所有者がそれらを `docs/architecture/` に入れるか、参照を差し替える | 中 |
 | D-DESK-6 | E2E（`npm run e2e`）が CI に無い | `scripts/e2e.mjs` | Windows のデスクトップ操作が要る | windows-latest で動くか確かめ、CI に入れる | 中 |
-| D-DESK-7 | Win32 結合テストには標準ユーザーの実行環境が必要 | Windows CI | 実行 48972443361 では管理者からの入力を拒むため 22 件失敗（D-6） | GitHub ホストで `scripts/run-ci-test.ps1` を使い、テストと後続のビルドを確認する | 高 |
-| D-DEP-1 | `cargo audit` で許可した警告 6 件（保守されていない・取り下げられたクレート。脆弱性ではない） | `Cargo.lock` | Tauri の依存の奥 | Tauri の更新で消えたら許可を外す | 低 |
+| D-DESK-7 | Win32 結合テストには標準ユーザーの実行環境が必要 | Windows CI | 管理者からの入力を拒むため 22 件失敗（D-6）。標準ユーザーで全件成功の表示後に異常終了した例もある（実行 49551426079） | GitHub ホストで `scripts/run-ci-test.ps1` を使い、テストの終了コードと後続のビルドを確認する | 高 |
+| D-DEP-1 | `cargo audit` の警告 6 件（保守終了 5 件、`glib` 0.18.5 の安全性に関する [RUSTSEC-2024-0429](https://rustsec.org/advisories/RUSTSEC-2024-0429.html) 1 件） | `Cargo.lock` | 6 件とも Windows 向けの依存ツリーには含まれない | 依存更新時に警告の解消と対象環境を再確認する | 低 |
