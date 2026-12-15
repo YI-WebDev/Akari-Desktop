@@ -99,17 +99,21 @@ fn second_launch(app: &AppHandle, args: &[String]) {
     }
 }
 
-/// Timers in Rust. Clipboard: clear here. Auto-lock: tell the page and let
+/// Timers in Rust. Clean up clipboard and revoked keys here. Auto-lock: tell the page and let
 /// the lifecycle worker see that it locks; with no page, lock in Rust.
 fn start_timers(app: &AppHandle) {
     let handle = app.clone();
-    app.state::<AppState>().alarms.spawn(move |name| {
+    app.state::<AppState>().alarms.spawn(move |name, revision| {
         let state = handle.state::<AppState>();
         if name == clipboard::CLIPBOARD_ALARM {
             state.clear_clipboard();
             return;
         }
-        let generation = state.session_generation();
+        if name == alarms::KEEP_RETRY_ALARM {
+            state.retry_revoked_keep();
+            return;
+        }
+        let Some(generation) = state.pending_auto_lock(revision) else { return };
         if state.notify(json!({ "type": "alarm", "name": name })) {
             // A sent message is not proof that the page locked (it may be
             // reloading, or its lock may have failed). The worker checks.

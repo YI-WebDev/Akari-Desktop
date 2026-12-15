@@ -11,6 +11,9 @@
 
 ブランチ保護の推奨設定は Akari の `docs/quality/QUALITY-GATES.md` と同じ手順で、必須チェックを js・rust・audit にする（**未適用**）。
 
-## 現在の状態（2026-12）
+## Windows 結合テストの実行権限
 
-rust ジョブは赤です。`cargo test --workspace` の中の `akari-appfill` の結合テストが、管理者で動く実行環境のため設計どおり入力を断って失敗します（D-DESK-7）。fmt と clippy は通過しています。テストの範囲を変えるかどうかは所有者の判断を待っています。
+[GitHub ホストの Windows 環境](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) では管理者権限で実行される。
+アプリが管理者からの入力を拒むため（D-6）、`cargo test --workspace --locked` では [Cargo の runner](https://doc.rust-lang.org/cargo/reference/config.html#targettriplerunner) に `scripts/run-ci-test.ps1` を指定する。
+Win32 結合テストの実行ファイルだけを一時的な標準ユーザーで起動し、終了後にそのユーザーを削除する。
+起動・テスト・後片付けの失敗はジョブに伝える。テストの除外や製品側の権限判定の変更は行わない（D-DESK-7）。

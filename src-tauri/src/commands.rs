@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use akari_store::{DesktopSettings, DesktopSettingsFile, KeepFile, Store, StoreError, SETTINGS_KEY, VAULT_KEY};
 use serde::Serialize;
@@ -146,6 +146,13 @@ pub enum PageLock {
     UnlockedAgain,
 }
 
+/// The session and alarm that were current when Rust asked the page to lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockGeneration {
+    session: u64,
+    auto_lock: u64,
+}
+
 pub struct AppState {
     /// Every storage operation, including a whole migration, runs under this
     /// one lock, in order (docs/ARCHITECTURE.md §6.3, §10.1).
@@ -189,6 +196,7 @@ impl AppState {
         };
         state.refresh_settings();
         state.refresh_passwordless();
+        state.retry_revoked_keep();
         state
     }
 
@@ -337,9 +345,15 @@ impl AppState {
         }
     }
 
-    /// The session's generation now. Pass it to [`Self::settle_page_lock`].
-    pub fn session_generation(&self) -> u64 {
-        lock(&self.session).generation()
+    /// Capture both before sending the request to the page.
+    pub fn lock_generation(&self) -> LockGeneration {
+        let session = lock(&self.session);
+        LockGeneration { session: session.generation(), auto_lock: self.alarms.auto_lock_revision() }
+    }
+
+    pub fn pending_auto_lock(&self, revision: u64) -> Option<LockGeneration> {
+        let generation = self.lock_generation();
+        (generation.auto_lock == revision).then_some(generation)
     }
 
     /// Locks without the WebView: forgets the session and removes the kept
@@ -352,7 +366,7 @@ impl AppState {
     /// The rest of a lock once the session is gone: `keep.bin`, the auto-lock
     /// alarm and a pending clipboard clear.
     fn finish_lock(&self) {
-        self.remove_keep();
+        self.remove_keep(&lock(&self.keep));
         // A ticket for filling another app ends with every lock.
         self.report(VaultEvent::Locked);
         self.alarms.clear(alarms::AUTOLOCK_ALARM);
@@ -360,15 +374,45 @@ impl AppState {
         self.clear_clipboard_now();
     }
 
-    /// Deletes `keep.bin` for a lock. If Windows keeps refusing, the file is revoked for this run
-    /// (`KeepFile::remove`): it no longer opens the vault, so the lock still holds, and the failure is
-    /// logged instead of dropped (SECURITY-INVARIANTS.md S-5, docs/operations/RECOVERY.md).
-    fn remove_keep(&self) {
-        if lock(&self.keep).remove().is_err() {
-            eprintln!(
-                "[akari] lock: keep.bin could not be deleted; it is revoked until it is deleted or the app restarts"
-            );
+    fn keep_warning(&self, keep: &KeepFile) -> Option<String> {
+        if !keep.is_revoked() {
+            return None;
         }
+        Some(
+            match self.lang() {
+                Lang::Ja => {
+                    "保存した鍵の削除が完了していません。再起動前にデータフォルダーの keep.bin を確認してください。"
+                }
+                Lang::En => "Saved key cleanup is incomplete. Check keep.bin in the data folder before restarting.",
+            }
+            .to_owned(),
+        )
+    }
+
+    pub fn retry_revoked_keep(&self) {
+        // Check and remove under one lock. An old timer must not delete a replacement key.
+        let keep = lock(&self.keep);
+        if keep.is_revoked() {
+            self.remove_keep(&keep);
+        }
+    }
+
+    /// A lock must remain effective even when the operating system refuses to delete the file.
+    fn remove_keep(&self, keep: &KeepFile) {
+        if keep.remove().is_err() {
+            eprintln!("[akari] lock: kept key cleanup is incomplete");
+        }
+        self.notify_keep_warning(keep);
+    }
+
+    fn notify_keep_warning(&self, keep: &KeepFile) {
+        let warning = self.keep_warning(keep);
+        if warning.is_some() {
+            self.alarms.create(alarms::KEEP_RETRY_ALARM, Duration::from_secs(60), SystemTime::now());
+        } else {
+            self.alarms.clear(alarms::KEEP_RETRY_ALARM);
+        }
+        self.notify(serde_json::json!({ "type": "keepWarning", "text": warning }));
     }
 
     /// Locks in Rust and shuts the page out: until [`Self::unblock_page`],
@@ -408,21 +452,25 @@ impl AppState {
     }
 
     /// After Rust asked the page to lock (tray "Lock", the auto-lock alarm):
-    /// did it? `generation` is [`Self::session_generation`] from before the
+    /// did it? `generation` is [`Self::lock_generation`] from before the
     /// request. If the page removed the key, Rust finishes the lock here
     /// (`keep.bin`, alarm, clipboard), so a `keep_remove` still on its way
     /// from the page cannot be lost (finding A-2).
-    pub fn settle_page_lock(&self, generation: u64) -> PageLock {
+    pub fn settle_page_lock(&self, generation: LockGeneration) -> PageLock {
         {
             let session = lock(&self.session);
             if session.has_dek() {
-                return if session.generation() == generation { PageLock::Pending } else { PageLock::UnlockedAgain };
+                return if session.generation() == generation.session {
+                    PageLock::Pending
+                } else {
+                    PageLock::UnlockedAgain
+                };
             }
             // Still holding the session lock: a new unlock waits until keep.bin is gone.
-            self.remove_keep();
+            self.remove_keep(&lock(&self.keep));
+            self.alarms.clear_auto_lock_if_unchanged(generation.auto_lock);
         }
         self.report(VaultEvent::Locked);
-        self.alarms.clear(alarms::AUTOLOCK_ALARM);
         self.clear_clipboard_now();
         PageLock::Done
     }
@@ -456,7 +504,10 @@ impl AppState {
         if session.is_blocked() {
             return Err(SessionError::Blocked.into());
         }
-        Ok(lock(&self.keep).set(dek)?)
+        let keep = lock(&self.keep);
+        let saved = keep.set(dek);
+        self.notify_keep_warning(&keep);
+        Ok(saved?)
     }
 
     /// On exit: wipe the data key from memory. `keep.bin` stays, like the
@@ -471,6 +522,7 @@ impl AppState {
     pub fn wipe_on_exit(&self) {
         self.clear_clipboard_now();
         self.wipe_session();
+        self.retry_revoked_keep();
     }
 
     /// `akari.vault` was written or removed. Only a change between "with" and
@@ -590,7 +642,13 @@ pub async fn storage_remove<R: Runtime>(
 #[tauri::command]
 pub async fn keep_get<R: Runtime>(webview: Webview<R>, state: State<'_, AppState>) -> CmdResult<Option<DekValue>> {
     require_main(&webview)?;
-    let kept = lock(&state.keep).get()?.map(|dek| DekValue::new(&dek));
+    let kept = {
+        let keep = lock(&state.keep);
+        let kept = keep.get();
+        state.notify_keep_warning(&keep);
+        kept
+    };
+    let kept = kept?.map(|dek| DekValue::new(&dek));
     if kept.is_none() {
         // A file that could not be opened was removed: the vault may be locked now.
         state.tell(Op::Changed);
@@ -615,8 +673,14 @@ pub async fn keep_set<R: Runtime>(
 #[tauri::command]
 pub async fn keep_remove<R: Runtime>(webview: Webview<R>, state: State<'_, AppState>) -> CmdResult<()> {
     require_main(&webview)?;
-    lock(&state.keep).remove()?;
+    let removed = {
+        let keep = lock(&state.keep);
+        let removed = keep.remove();
+        state.notify_keep_warning(&keep);
+        removed
+    };
     state.tell(Op::Changed);
+    removed?;
     Ok(())
 }
 
@@ -929,19 +993,25 @@ pub async fn migrate_adopt<R: Runtime>(
     Ok(MigrateResult { skipped })
 }
 
-/// Returns the note for the lock screen, if `main` was opened to unlock for
-/// filling another app: the page needs it before it draws the lock screen,
-/// and an event sent afterwards could come too late.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockNotes {
+    lock_note: Option<String>,
+    keep_warning: Option<String>,
+}
+
+/// Return both notes before the first lock screen is drawn. A fill prompt must
+/// not hide a cleanup failure and should reappear after that failure is cleared.
 #[tauri::command]
 pub async fn events_subscribe<R: Runtime>(
     webview: Webview<R>,
     state: State<'_, AppState>,
     fill: State<'_, Arc<AppFill>>,
     channel: Channel<Value>,
-) -> CmdResult<Option<String>> {
+) -> CmdResult<LockNotes> {
     require_main(&webview)?;
     *lock(&state.events) = Some(channel);
-    Ok(fill.lock_note())
+    Ok(LockNotes { lock_note: fill.lock_note(), keep_warning: state.keep_warning(&lock(&state.keep)) })
 }
 
 #[tauri::command]
@@ -1040,6 +1110,62 @@ mod tests {
         assert!(!state.alarms.clear(clipboard::CLIPBOARD_ALARM));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_revoked_key_retries_independently_of_the_pages_auto_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for forced in [false, true] {
+            let t = test_state(if forced { "retryforced" } else { "retrysettled" });
+            let state = &t.state;
+            let key = t.dir.join("keep.bin");
+            state.page_keep_set(&decode_dek(DEK).unwrap()).unwrap();
+            let handle = std::fs::OpenOptions::new().read(true).share_mode(1).open(&key).unwrap();
+            let before = SystemTime::now();
+            state.alarms.create(alarms::AUTOLOCK_ALARM, Duration::from_secs(60), before);
+            if forced {
+                state.force_lock_blocking();
+                state.unblock_page();
+            } else {
+                assert_eq!(state.settle_page_lock(state.lock_generation()), PageLock::Done);
+            }
+            assert!(state.is_locked());
+            state.alarms.clear(alarms::AUTOLOCK_ALARM);
+            assert!(state.alarms.take_due(before + Duration::from_secs(59)).is_empty());
+            let due = || state.alarms.take_due(SystemTime::now() + Duration::from_secs(61));
+            assert_eq!(due(), [alarms::KEEP_RETRY_ALARM]);
+            state.retry_revoked_keep();
+            assert_eq!(due(), [alarms::KEEP_RETRY_ALARM], "still blocked, retry again");
+            drop(handle);
+            state.alarms.create(alarms::AUTOLOCK_ALARM, Duration::from_secs(600), SystemTime::now());
+            state.retry_revoked_keep();
+            assert!(!key.exists() && !t.dir.join("keep.revoked").exists());
+            assert!(due().is_empty());
+            state.page_keep_set(&decode_dek(DEK).unwrap()).unwrap();
+            state.retry_revoked_keep();
+            assert!(state.has_keep_file(), "a late retry leaves a newly saved key alone");
+            assert!(state.alarms.clear(alarms::AUTOLOCK_ALARM), "the normal alarm is untouched");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exit_retries_a_revoked_key_even_for_never_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let t = test_state("exitrevoked");
+        let state = &t.state;
+        let key = t.dir.join("keep.bin");
+        state.page_keep_set(&decode_dek(DEK).unwrap()).unwrap();
+        let handle = std::fs::OpenOptions::new().read(true).share_mode(1).open(&key).unwrap();
+        state.force_lock();
+        assert!(state.is_locked());
+        assert!(key.is_file());
+        drop(handle);
+        state.wipe_on_exit();
+        assert!(!key.exists());
+        assert!(!t.dir.join("keep.revoked").exists());
+    }
+
     #[test]
     fn file_names_for_the_save_dialog() {
         for ok in ["akari-backup-20261122.json", "akari-export-20261122.csv.pgp", "写真 1.png", "a"] {
@@ -1071,12 +1197,45 @@ mod tests {
     }
 
     #[test]
+    fn an_auto_lock_cancelled_or_rearmed_before_delivery_is_ignored() {
+        let t = test_state("delivery");
+        let state = &t.state;
+        let now = SystemTime::now();
+        state.alarms.create(alarms::AUTOLOCK_ALARM, Duration::ZERO, now);
+        let due = state.alarms.auto_lock_revision();
+        assert_eq!(state.alarms.take_due(now), [alarms::AUTOLOCK_ALARM]);
+        assert!(state.pending_auto_lock(due).is_some());
+        state.alarms.clear(alarms::AUTOLOCK_ALARM);
+        assert!(state.pending_auto_lock(due).is_none());
+        state.alarms.create(alarms::AUTOLOCK_ALARM, Duration::from_secs(60), now);
+        assert!(state.pending_auto_lock(due).is_none());
+    }
+
+    #[test]
+    fn settling_the_previous_lock_keeps_the_next_unlocks_alarm() {
+        let t = test_state("rearm");
+        let state = &t.state;
+        let dek = input(serde_json::json!({ "dek": DEK }));
+        let now = SystemTime::now();
+        state.page_session_set(SESSION_KEY, &dek).unwrap();
+        state.alarms.create(alarms::AUTOLOCK_ALARM, Duration::from_secs(60), now);
+        let old = state.lock_generation();
+        state.page_session_remove(SESSION_KEY).unwrap();
+        state.alarms.clear(alarms::AUTOLOCK_ALARM);
+        // startSession arms before session_set. Even an identical deadline is a different alarm.
+        state.alarms.create(alarms::AUTOLOCK_ALARM, Duration::from_secs(60), now);
+        assert_eq!(state.settle_page_lock(old), PageLock::Done);
+        state.page_session_set(SESSION_KEY, &dek).unwrap();
+        assert_eq!(state.alarms.take_due(now + Duration::from_secs(60)), [alarms::AUTOLOCK_ALARM]);
+    }
+
+    #[test]
     fn a_lock_is_pending_until_the_page_removes_the_session() {
         let t = test_state("pending");
         let state = &t.state;
         let dek = input(serde_json::json!({ "dek": DEK }));
         state.page_session_set(SESSION_KEY, &dek).unwrap();
-        let g = state.session_generation();
+        let g = state.lock_generation();
         assert_eq!(state.settle_page_lock(g), PageLock::Pending, "the page has not locked yet");
         assert!(state.has_session_key(), "waiting changes nothing");
         lock(&state.session).remove(SESSION_KEY).unwrap();
@@ -1101,7 +1260,7 @@ mod tests {
         state.page_keep_set(&decode_dek(DEK).unwrap()).unwrap();
         state.alarms.create(alarms::AUTOLOCK_ALARM, std::time::Duration::from_secs(600), SystemTime::now());
         lock(&state.clipboard).schedule(0);
-        let g = state.session_generation();
+        let g = state.lock_generation();
         // Only the first of the page's three calls has arrived.
         lock(&state.session).remove(SESSION_KEY).unwrap();
         assert!(!state.is_locked(), "keep.bin still opens the vault without a password");
@@ -1286,7 +1445,7 @@ mod tests {
 
         // The tray and the auto-lock, once the page has confirmed.
         unlock();
-        let generation = state.session_generation();
+        let generation = state.lock_generation();
         lock(&state.session).remove(SESSION_KEY).unwrap();
         assert_eq!(state.settle_page_lock(generation), PageLock::Done);
         assert_eq!(seen(&locked), 1);

@@ -17,19 +17,18 @@
 // without a taskbar button; window actions never activate it. The F5 test
 // (needs a real foreground window) and the save-dialog test (the modal dialog
 // always takes the foreground) only run with AKARI_E2E_VISIBLE=1
-// (`npm run e2e:visible`). The tests use the real clipboard and put the
-// clipboard text back at the end.
+// (`npm run e2e:visible`). The clipboard tests run separately in clipboard.test.mjs.
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
   VISIBLE, appEnv, appWindow as windowAction, build, connectCDP, exe, findPage, killTree, ps, removeTestRunKey, root, seedSettings,
-  sleep, testRunKey, trayHook, waitForExit,
+  sleep, testRunKey, trayHook, waitForExit, watchPageErrors,
 } from './harness.mjs';
 
 const PORT = 9300 + Math.floor(Math.random() * 500);
@@ -48,8 +47,6 @@ const started = [];
 let browser;
 let page;
 const problems = [];
-
-let savedClipboard = null;
 
 /** Minimize, restore, resize or (visible mode) bring the app window forward. */
 const appWindow = (action, ...args) => windowAction(app.pid, action, ...args);
@@ -72,21 +69,7 @@ async function launch(dir, pathPart = '/src/popup/popup.html') {
   page = await findPage(browser, pathPart);
   assert.ok(page, `the page ${pathPart} is open in the main window`);
 
-  // Log.enable / Runtime.enable replay what the page logged before we attached,
-  // so the first load is covered without reloading (a reload aborts in-flight IPC).
-  const cdp = await page.context().newCDPSession(page);
-  const note = (where, level, text, url = '') => {
-    // Chromium asks for /favicon.ico on its own; Tauri answers a missing asset with 500.
-    if (/\/favicon\.ico$/.test(url)) return;
-    if (level === 'error' || /IPC custom protocol failed|Content Security Policy|Refused to/i.test(text)) {
-      problems.push(`${where} ${level}: ${text} ${url}`.trim());
-    }
-  };
-  cdp.on('Log.entryAdded', ({ entry }) => note('log', entry.level, entry.text, entry.url));
-  cdp.on('Runtime.consoleAPICalled', (e) => note('console', e.type, e.args.map((a) => a.value ?? a.description ?? '').join(' ')));
-  cdp.on('Runtime.exceptionThrown', (e) => problems.push(`exception: ${e.exceptionDetails.exception?.description ?? e.exceptionDetails.text}`));
-  await cdp.send('Log.enable');
-  await cdp.send('Runtime.enable');
+  await watchPageErrors(page, problems);
 }
 
 /** Ends the app like a user does: "Quit" in the tray menu. The app exits normally. */
@@ -98,8 +81,6 @@ async function quitGracefully(dir) {
 
 before(async () => {
   build();
-  // Text only: an image or files on the clipboard cannot be put back.
-  try { savedClipboard = ps('Get-Clipboard -Raw'); } catch { savedClipboard = null; }
   seedSettings(dataDir);
   await launch(dataDir);
 });
@@ -108,12 +89,6 @@ after(async () => {
   try { await browser?.close(); } catch { }
   for (const child of started) killTree(child);
   removeTestRunKey(runId);
-  if (savedClipboard) {
-    try {
-      execFileSync('powershell', ['-NoProfile', '-Command', 'Set-Clipboard -Value $env:AKARI_E2E_CLIPBOARD'],
-        { env: { ...process.env, AKARI_E2E_CLIPBOARD: savedClipboard }, stdio: 'ignore' });
-    } catch { }
-  }
   rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 });
 
@@ -254,60 +229,6 @@ test('browser shortcuts are off: a real F5 does not reload the page', { skip: VI
   ps("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{F5}')");
   await sleep(1500);
   assert.equal(await page.evaluate(() => window.__notReloaded === true), true, 'F5 reloaded the page');
-});
-
-test('a secret copy carries the clipboard-history exclusion formats; a plain one does not', async () => {
-  const formats = () => ps('Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ","').split(',');
-  await invoke('clipboard_copy', { text: 'akari-e2e-secret', secret: true, clearSeconds: 0 });
-  assert.equal(ps('Get-Clipboard'), 'akari-e2e-secret');
-  const secret = formats();
-  for (const f of ['ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard']) {
-    assert.ok(secret.includes(f), `${f} in ${secret}`);
-  }
-  await invoke('clipboard_copy', { text: 'akari-e2e-user', secret: false, clearSeconds: 0 });
-  assert.ok(!formats().includes('ExcludeClipboardContentFromMonitorProcessing'));
-  await assertUnlocked('after clipboard_copy');
-});
-
-test('the clipboard is cleared even when the Akari window is not focused', async () => {
-  // The popup's own order (state.js copyText): platform.copy, then clipboard/scheduleClear.
-  await page.evaluate(() => globalThis.__akariPlatform.copy('akari-e2e-clipboard-marker', { secret: true }));
-  assert.equal(ps('Get-Clipboard'), 'akari-e2e-clipboard-marker');
-  // Show the page's real focus state (Playwright emulates focus by default),
-  // then minimize the window so the document is not focused.
-  // Quiet mode minimizes without activating anything; WebView2 then keeps its
-  // internal focus, so only the visible mode can check that focus was lost.
-  // The clear itself runs in Rust and does not depend on focus either way.
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
-  assert.equal(appWindow(VISIBLE ? 'minimize-deactivate' : 'minimize'), 'ok');
-  try {
-    if (VISIBLE) {
-      // Minimizing takes effect asynchronously; wait for the page to see it.
-      let focused = true;
-      for (let i = 0; i < 30 && focused; i++) {
-        await sleep(100);
-        focused = await page.evaluate(() => document.hasFocus());
-      }
-      assert.equal(focused, false, 'the document has lost focus');
-    }
-    const res = await send({ type: 'clipboard/scheduleClear', seconds: 1 });
-    assert.equal(res.ok, true, JSON.stringify(res));
-    await sleep(2500);
-    assert.equal(ps('Get-Clipboard'), '', 'Rust cleared the clipboard');
-  } finally {
-    appWindow(VISIBLE ? 'restore-activate' : 'restore');
-    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-  }
-  await assertUnlocked('after minimizing and restoring the window');
-});
-
-test('the clipboard is not cleared once something else replaced Akari\'s value', async () => {
-  await invoke('clipboard_copy', { text: 'akari-e2e-own', secret: true, clearSeconds: 1 });
-  ps("Set-Clipboard -Value 'copied by someone else'");
-  await sleep(2500);
-  assert.equal(ps('Get-Clipboard'), 'copied by someone else');
-  await assertUnlocked('after a clipboard alarm');
 });
 
 // The modal save dialog always opens on screen and takes the foreground, so the quiet mode leaves it out.

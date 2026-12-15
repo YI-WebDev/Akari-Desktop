@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-use crate::commands::{AppState, PageLock, MAIN_LABEL};
+use crate::commands::{AppState, LockGeneration, PageLock, MAIN_LABEL};
 use crate::lang::Problem;
 use crate::startup;
 use crate::tray::{self, Tray};
@@ -84,7 +84,7 @@ pub enum Op {
     /// Tray "Lock".
     Lock,
     /// The auto-lock alarm was sent to the page at `sent`; see that it locks.
-    AwaitPageLock { generation: u64, sent: Instant },
+    AwaitPageLock { generation: LockGeneration, sent: Instant },
     /// Rust has locked and shut the page out ([`AppState::force_lock_blocking`]):
     /// replace the window.
     ForcedLock,
@@ -326,7 +326,7 @@ impl Worker {
     }
 
     /// Waits until `deadline` for the page to remove the session key.
-    fn wait_for_page_lock(&self, generation: u64, deadline: Instant) -> PageLock {
+    fn wait_for_page_lock(&self, generation: LockGeneration, deadline: Instant) -> PageLock {
         loop {
             match self.state().settle_page_lock(generation) {
                 PageLock::Pending if Instant::now() < deadline => std::thread::sleep(LOCK_POLL),
@@ -335,7 +335,7 @@ impl Worker {
         }
     }
 
-    fn await_page_lock(&mut self, generation: u64, deadline: Instant) {
+    fn await_page_lock(&mut self, generation: LockGeneration, deadline: Instant) {
         match self.wait_for_page_lock(generation, deadline) {
             PageLock::Done => self.settle(),
             PageLock::UnlockedAgain => {}
@@ -352,7 +352,7 @@ impl Worker {
         if state.is_locked() || state.passwordless() {
             return;
         }
-        let generation = state.session_generation();
+        let generation = state.lock_generation();
         if self.main().is_some() && state.has_session_key() && state.notify(json!({ "type": "lock" })) {
             return self.await_page_lock(generation, Instant::now() + LOCK_CONFIRM_WAIT);
         }
@@ -398,7 +398,7 @@ impl Worker {
             // extension's kept key survives closing the browser.
             state.wipe_on_exit();
         } else {
-            let generation = state.session_generation();
+            let generation = state.lock_generation();
             if self.main().is_some() && state.has_session_key() && state.notify(json!({ "type": "lock" })) {
                 let _ = self.wait_for_page_lock(generation, Instant::now() + LOCK_CONFIRM_WAIT);
             }

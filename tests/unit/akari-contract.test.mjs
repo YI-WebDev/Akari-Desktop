@@ -22,17 +22,18 @@ function jsFiles(dir) {
   return out;
 }
 
-/** Every `import ... from '../../src/<path>'` in desktop/, with the names it takes. */
+/** Static imports, re-exports and literal dynamic imports of Akari in desktop/. */
 export function akariImports(text) {
   const out = [];
-  const re = /import\s+(?:([^'";]*?)\s+from\s+)?['"](?:\.\.\/)+src\/([^'"]+)['"]/g;
+  const re = /\b(?:import|export)\s*(?:(\()\s*|([^'";()]*?)\s*\bfrom\s*)?['"`](?:\.\.\/)+src\/([^'"`]+)['"`]/g;
   for (const m of text.matchAll(re)) {
-    const clause = (m[1] || '').trim();
+    const clause = (m[2] || '').trim();
     const names = [];
+    if (/^[\w$]/.test(clause)) names.push('default');
+    if (m[1] || /(?:^|,)\s*\*/.test(clause)) names.push('*');
     const braces = /\{([\s\S]*)\}/.exec(clause);
     if (braces) for (const part of braces[1].split(',')) { const n = part.trim().split(/\s+as\s+/)[0]; if (n) names.push(n); }
-    if (/^\*\s+as\s+/.test(clause)) names.push('*');
-    out.push({ module: m[2], names, sideEffect: clause === '' });
+    out.push({ module: m[3], names, sideEffect: !m[1] && clause === '' });
   }
   return out;
 }
@@ -91,6 +92,9 @@ test('the menu options the picker passes are public render options', { skip: !ex
   const keys = [...call[1].matchAll(/^\s{6}(\w+)(?=[:,])/gm)].map((m) => m[1]);
   assert.ok(keys.length >= 5, `found render options: ${keys}`);
   assert.deepEqual(keys.filter((k) => !api.menuView.renderOptions.includes(k)), []);
+  const used = [...text.matchAll(/\bmenu\??\.(\w+)/g)].map((m) => m[1]);
+  assert.ok(used.includes('key'), 'picker routes keyboard events through menu.key');
+  assert.deepEqual([...new Set(used.filter((k) => !api.menuView.returns.includes(k)))], []);
   const enter = /const ENTER_LABEL = '([^']+)'/.exec(text)?.[1];
   assert.equal(enter, api.menuView.defaultEnterLabel, 'ENTER_LABEL is the menu\'s default Enter label');
 });
@@ -108,5 +112,25 @@ test('akariImports reads named, renamed, namespace and side-effect imports', () 
     { module: 'x.js', names: ['a', 'b'], sideEffect: false },
     { module: 'y.js', names: [], sideEffect: true },
     { module: 'z.js', names: ['*'], sideEffect: false },
+  ]);
+});
+
+test('akariImports covers defaults, dynamic imports and re-exports', () => {
+  const got = akariImports(`
+    import d, { a as alias } from '../src/x.js';
+    import('./own.js');
+    import('../src/private.js');
+    export { x as y } from '../../src/m.js';
+    export * from '../src/n.js';
+    import z from '../src/default.js';
+    export * as stuff from '../src/other.js';
+  `);
+  assert.deepEqual(got, [
+    { module: 'x.js', names: ['default', 'a'], sideEffect: false },
+    { module: 'private.js', names: ['*'], sideEffect: false },
+    { module: 'm.js', names: ['x'], sideEffect: false },
+    { module: 'n.js', names: ['*'], sideEffect: false },
+    { module: 'default.js', names: ['default'], sideEffect: false },
+    { module: 'other.js', names: ['*'], sideEffect: false },
   ]);
 });

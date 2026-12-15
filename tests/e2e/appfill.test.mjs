@@ -43,8 +43,8 @@ const MASTER = 'phase four appfill e2e password';
 const TEST_KEY = 'Ctrl+Shift+Alt+F24';
 const OTHER_KEY = 'Ctrl+Shift+Alt+F23';
 const TAKEN_KEY = 'Ctrl+Shift+Alt+F22';
-// The quick search's key in this test (its real default is never registered here).
-const SEARCH_KEY = 'Ctrl+Shift+Alt+F21';
+// The settings test releases F23 before the search test registers it. F21 may be held by Windows.
+const SEARCH_KEY = OTHER_KEY;
 const PICKER_PAGE = '/desktop/picker/picker.html';
 
 const work = mkdtempSync(join(tmpdir(), 'akari-e2e-appfill-'));
@@ -186,7 +186,7 @@ test('the real handler of the plugin runs on the main thread and opens the candi
   const id = /shortcut registered=true id=(\d+)/.exec(stderr)[1];
   const from = stderr.length;
   // The message Windows sends for the registered key; no key is pressed.
-  assert.equal(hotkeyEvent(app.pid, id), 'ok', 'the plugin has its hidden window');
+  assert.equal(hotkeyEvent(app.pid, id, TEST_KEY), 'ok', 'the plugin has its hidden window');
   const thread = await line(/\[akari\] shortcut: handler on the main thread: (\w+)/, from);
   assert.equal(thread?.[1], 'true', 'finding T-1: the handler is called on the main thread');
   const shown = await line(/\[akari\] appfill: picker shown kind=(\w+) reason=(\w+) detail=(\w+) after_ms=(\d+)/, from);
@@ -256,7 +256,7 @@ test('a window can only call its own commands', { skip: skipVisible }, async () 
     ['appfill_reply', { reqId: '0'.repeat(32), ok: true, data: { username: 'u', password: 'p' }, error: null }],
     ['plugin:app|version', {}],
     ['plugin:global-shortcut|unregister_all', {}],
-    ['plugin:global-shortcut|register', { shortcuts: ['Ctrl+Shift+Alt+F21'], handler: 0 }],
+    ['plugin:global-shortcut|register', { shortcuts: [SEARCH_KEY], handler: 0 }],
     ['plugin:window|set_always_on_top', { label: 'picker', value: false }],
   ]) await refused(picker, cmd, args);
   const session = await refused(picker, 'session_get', { key: 'akari.session' });
@@ -498,7 +498,7 @@ test('the quick search: its own key, every login for copying only, the same key 
 
   // The message Windows sends for that key; no key is pressed.
   from = stderr.length;
-  assert.equal(hotkeyEvent(app.pid, registered[1]), 'ok');
+  assert.equal(hotkeyEvent(app.pid, registered[1], SEARCH_KEY), 'ok');
   assert.equal((await line(/\[akari\] search: handler on the main thread: (\w+)/, from))?.[1], 'true', 'the plugin\'s handler tells the two keys apart');
   const shown = await line(/picker shown kind=(\w+) reason=(\S+) detail=(\S+) after_ms=(\d+)/, from, 30000);
   assert.deepEqual(shown?.slice(1, 4), ['Search', '-', '-'], stderr.slice(from));

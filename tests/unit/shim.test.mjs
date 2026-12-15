@@ -148,7 +148,10 @@ function fakeInvoke(cmd, args = {}, options = {}) {
       if (!isDek(args.dek)) throw fail('INVALID', 'session value has the wrong shape');
       backend.keep = args.dek;
       return null;
-    case 'keep_remove': backend.keep = null; return null;
+    case 'keep_remove':
+      if (backend.failKeepRemove) throw fail('IO', 'injected keep failure');
+      backend.keep = null;
+      return null;
     case 'session_get':
       if (args.key !== 'akari.session' && args.key !== 'akari.swept') throw fail('INVALID', 'session key is not allowed');
       return backend.session.has(args.key) ? copy(backend.session.get(args.key)) : null;
@@ -206,7 +209,7 @@ function fakeInvoke(cmd, args = {}, options = {}) {
       if (typeof args.enabled !== 'boolean') throw fail('INVALID', 'enabled');
       backend.autostart = args.enabled;
       return { enabled: backend.autostart, disabledByWindows: false };
-    case 'events_subscribe': return null;
+    case 'events_subscribe': return { lockNote: null, keepWarning: null };
     // commands.rs appfill_reply: the relay takes it or ignores it; the page learns nothing.
     case 'appfill_reply':
       if (typeof args.reqId !== 'string' || typeof args.ok !== 'boolean') throw fail('INVALID', 'reply');
@@ -259,6 +262,14 @@ before(async () => {
 
 const send = (type, payload = {}) => chrome.runtime.sendMessage({ ...payload, type });
 const login = (over = {}) => ({ type: 'login', title: 'Example', username: 'alice', password: 'first-pass', url: 'https://example.com', vault: 'personal', ...over });
+
+test('storage exposes the public Akari methods on the correct areas', () => {
+  const api = JSON.parse(readFileSync(join(root, 'vendor', 'akari', 'api', 'public-api.json'), 'utf8'));
+  for (const method of api.storageAreaMethods) {
+    assert.equal(typeof chrome.storage.local[method], 'function', `local.${method}`);
+    if (method !== 'getKeys') assert.equal(typeof chrome.storage.session[method], 'function', `session.${method}`);
+  }
+});
 
 test('chrome.* has only the APIs the shim provides', () => {
   assert.deepEqual(Object.keys(chrome).sort(), ['alarms', 'i18n', 'runtime', 'storage', 'tabs']);
@@ -346,6 +357,83 @@ test('a lock request from Rust locks the vault', async () => {
   backend.send({ type: 'lock' });
   for (let i = 0; i < 50 && backend.session.has('akari.session'); i++) await new Promise((r) => setTimeout(r, 10));
   assert.equal((await send(MSG.VAULT_STATUS)).data.locked, true);
+});
+
+test('a failed Rust lock request reports the keep file warning without logging error details', async () => {
+  assert.equal((await send(MSG.VAULT_UNLOCK, { masterPassword: PASSWORD })).ok, true);
+  const errors = [];
+  const original = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  backend.failKeepRemove = true;
+  try {
+    backend.send({ type: 'lock' });
+    for (let n = 0; n < 100 && !globalThis.__akariPlatform.lockNote(); n++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.match(globalThis.__akariPlatform.lockNote() || '', /keep\.bin/);
+    backend.send({ type: 'lockNote', text: 'Example に入力するには、ロックを解除してください' });
+    assert.match(globalThis.__akariPlatform.lockNote() || '', /keep\.bin/, 'a pending fill cannot hide the warning');
+    assert.doesNotMatch(errors.join(' '), /injected keep failure/);
+    assert.equal(chrome.alarms.get, undefined, 'the worker-only cleanup alarm is not used on Desktop');
+    assert.equal(backend.alarms.get('akari-autolock'), 60000, 'cleanup retries with the Rust-supported alarm');
+    assert.equal((await send(MSG.VAULT_STATUS)).data.locked, true);
+    backend.failKeepRemove = false;
+    backend.send({ type: 'lock' });
+    for (let n = 0; n < 100 && /keep\.bin/.test(globalThis.__akariPlatform.lockNote()); n++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(globalThis.__akariPlatform.lockNote(), 'Example に入力するには、ロックを解除してください');
+  } finally {
+    backend.failKeepRemove = false;
+    console.error = original;
+    backend.send({ type: 'lockNote', text: null });
+    assert.equal((await send(MSG.VAULT_LOCK)).ok, true);
+  }
+});
+
+test('a late lock response cannot overwrite a newer keep warning or a successful retry', async (t) => {
+  const ipc = globalThis.__TAURI_INTERNALS__;
+  const invoke = ipc.invoke;
+  const platform = globalThis.__akariPlatform;
+  const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+  t.mock.method(console, 'error', () => {});
+  t.after(() => {
+    backend.send({ type: 'keepWarning', text: null });
+    backend.send({ type: 'lockNote', text: null });
+  });
+  backend.send({ type: 'lockNote', text: 'Open demo app' });
+  let removals = 0;
+  t.mock.method(ipc, 'invoke', async (cmd, ...args) => {
+    if (cmd === 'keep_remove') {
+      removals++;
+      backend.send({ type: 'keepWarning', text: 'Check keep.bin' });
+      if (removals === 1) {
+        // Rust finished a retry before the original error reached the router.
+        backend.send({ type: 'keepWarning', text: null });
+        throw fail('IO', 'injected keep failure');
+      }
+    }
+    return invoke(cmd, ...args);
+  });
+  backend.send({ type: 'lock' });
+  await nextTurn();
+  assert.equal(removals, 1);
+  assert.equal(platform.lockNote(), 'Open demo app');
+  backend.send({ type: 'lock' });
+  await nextTurn();
+  assert.equal(removals, 2);
+  assert.equal(platform.lockNote(), 'Check keep.bin');
+});
+
+test('a keep warning survives app-fill notes and clears only when cleanup succeeds', (t) => {
+  const platform = globalThis.__akariPlatform;
+  t.after(() => {
+    backend.send({ type: 'lockNote', text: null });
+    backend.send({ type: 'keepWarning', text: null });
+  });
+  backend.send({ type: 'keepWarning', text: 'Check keep.bin' });
+  backend.send({ type: 'lockNote', text: 'Open demo app' });
+  assert.equal(platform.lockNote(), 'Check keep.bin');
+  backend.send({ type: 'lockNote', text: null });
+  assert.equal(platform.lockNote(), 'Check keep.bin');
+  backend.send({ type: 'keepWarning', text: null });
+  assert.equal(platform.lockNote(), null);
 });
 
 test('"never lock" keeps the key through keep_set, and lock removes it', async () => {

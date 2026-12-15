@@ -46,9 +46,24 @@ test('the auto-lock alarm name matches Akari', () => {
   assert.equal(rustConsts('src-tauri/src/alarms.rs').AUTOLOCK_ALARM, akariAlarm);
 });
 
+function desktopAlarmNames(source) {
+  const timer = /^function cleanupTimer\(alarms\) \{[\s\S]*?^\}/m.exec(source);
+  const fallback = timer && /const name = typeof alarms\?\.get === 'function' \? '[^']+' : (\w+);/.exec(timer[0])?.[1];
+  return [...source.matchAll(/\balarms\.create\s*\(\s*([^,\n)]+)/g)].map((m) => {
+    const name = m[1].trim();
+    if (fallback && name === 'name' && m.index >= timer.index && m.index < timer.index + timer[0].length) return fallback;
+    return name;
+  });
+}
+
+test('alarm checks reject unknown names, literals and changed Desktop fallbacks', () => {
+  const src = "function cleanupTimer(alarms) {\n  const name = typeof alarms?.get === 'function' ? 'browser' : OTHER;\n  alarms.create(name, {});\n}\n";
+  assert.deepEqual(desktopAlarmNames(src + "alarms.create('other', {}); alarms.create(name, {});"), ['OTHER', "'other'", 'name']);
+});
+
 test('every chrome.alarms name Akari creates in the services the desktop loads is allowed in Rust', () => {
   const vs = readFileSync(join(akariSrc, 'background', 'vault-service.js'), 'utf8');
-  const created = [...vs.matchAll(/alarms\.create\((\w+)/g)].map((m) => m[1]);
+  const created = desktopAlarmNames(vs);
   assert.deepEqual([...new Set(created)], ['AUTOLOCK_ALARM'], 'vault-service creates a new alarm: allow it in src-tauri/src/alarms.rs');
 });
 

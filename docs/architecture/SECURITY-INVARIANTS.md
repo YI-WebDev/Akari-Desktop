@@ -14,6 +14,6 @@ Akari の S-1〜S-9（Akari の `docs/architecture/SECURITY-INVARIANTS.md`）は
 
 ## 残るリスク
 
-- **D-DESK-1**: `keep.bin` を消せず失効させた状態は、アプリを再起動すると失われる（失効の印はメモリだけ）。再起動後は `keep.bin` で再び開ける。
+- **D-DESK-1**: `keep.bin` を消せない場合はメモリと `keep.revoked` で失効を記録する。印が読めない場合も鍵を返さない。印を書けない場合は鍵ファイルを空のファイルに置き換えて無効化を試みる。保存先への変更がすべて拒まれた場合の再起動と旧版での起動には注意する（復旧手順参照）。
 - 候補ウィンドウのクリックと Enter の 0.5 秒の猶予は、Akari の menuView の守り（S-8）に依存する（`desktop/picker/picker-view.js`）。
 - Windows 実機での UI 操作の検証は CI に無い（TESTING.md「手で確かめること」）。

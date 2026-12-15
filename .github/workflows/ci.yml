@@ -73,7 +73,11 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - name: Workspace tests (Win32 UI Automation under a standard user)
+        env:
+          AKARI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -NonInteractive -File ${{ github.workspace }}\scripts\run-ci-test.ps1
+        run: cargo test --workspace --locked
       - name: Release build of the app (no installer)
         run: cargo build --release --locked -p akari-desktop
 

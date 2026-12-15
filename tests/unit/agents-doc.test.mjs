@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,30 +11,18 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
+function repositoryFiles(dirs) {
+  const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...dirs],
+    { cwd: ROOT, encoding: 'utf8' });
+  return files.split('\0').filter((rel) => rel && fs.lstatSync(path.join(ROOT, rel), { throwIfNoEntry: false })?.isFile());
+}
+
 function markdownFiles() {
-  const out = ['AGENTS.md', 'CLAUDE.md', 'CONTRIBUTING.md'];
-  const walk = (dir) => {
-    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
-      const rel = `${dir}/${e.name}`;
-      if (e.isDirectory()) walk(rel);
-      else if (e.name.endsWith('.md')) out.push(rel);
-    }
-  };
-  walk('docs');
-  return out;
+  return ['AGENTS.md', 'CLAUDE.md', 'CONTRIBUTING.md', ...repositoryFiles(['docs']).filter((p) => p.endsWith('.md'))];
 }
 
 function trackedText(dirs) {
-  const out = [];
-  const walk = (dir) => {
-    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
-      const rel = `${dir}/${e.name}`;
-      if (e.isDirectory()) { if (e.name !== 'vendor' && e.name !== 'node_modules' && e.name !== 'target' && e.name !== 'fixtures') walk(rel); }
-      else if (/\.(m?js|json|ya?ml|rs)$/.test(e.name)) out.push(rel);
-    }
-  };
-  for (const d of dirs) walk(d);
-  return out;
+  return repositoryFiles(dirs).filter((p) => !p.includes('/fixtures/') && /\.(m?js|json|ya?ml|rs|ps1)$/.test(p));
 }
 
 test('CLAUDE.md points to AGENTS.md and does not copy its rules', () => {
@@ -50,6 +39,13 @@ test('AGENTS.md has the required sections', () => {
   }
   const steps = agents.split('## 4.')[1].split('\n## ')[0].match(/^\d+\. /gm);
   assert.equal(steps.length, 12);
+});
+
+test('documentation checks follow the repository file list, excluding ignored notes', () => {
+  const docs = markdownFiles();
+  assert.ok(docs.includes('docs/quality/PROGRESS.md'));
+  assert.ok(docs.includes('docs/architecture/API-CONTRACTS.md'));
+  assert.ok(!docs.some((p) => /^docs\/[^/]+\.md$/.test(p)), 'ignored working notes are private');
 });
 
 test('repository paths named in the docs exist', () => {

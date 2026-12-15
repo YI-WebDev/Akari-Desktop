@@ -5,6 +5,7 @@
 //   - locked and hidden => the main window and every WebView2 process of the app are gone
 //   - a lock that the page does not confirm is finished by Rust, and the window is replaced
 //   - auto-lock "never": a lock by hand removes keep.bin, and the next window shows the lock screen
+//   - a sharing violation keeps the saved key revoked across restart until Rust retries
 //   - `--minimized` starts with no window and no WebView2 process
 //   - Windows lock / sleep (made-up messages to the app's own hidden window) lock at once
 //   - start at sign-in writes and removes the Run value (in a test key, never the real one)
@@ -415,6 +416,49 @@ test('--minimized with keep.bin and no page: tray Lock locks in Rust (finding G-
   await attach();
   await page.waitForSelector('#gate.on[data-mode="lock"]', { timeout: 30000 });
   assert.deepEqual(await status(), { initialized: true, locked: true, passwordless: false });
+});
+
+test('a failed tray lock cleanup survives a restart and finishes without another unlock', async () => {
+  const key = join(dataDir, 'keep.bin');
+  const marker = join(dataDir, 'keep.revoked');
+  await unlockThroughTheLockScreen();
+  await quit();
+  assert.ok(existsSync(key), 'never-lock kept the test key');
+
+  // Deny deletion while allowing reads. No key bytes are read by the helper.
+  const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $file = [IO.File]::Open($env:AKARI_E2E_KEEP, 'Open', 'Read', 'Read')
+    try { [Console]::WriteLine('held'); [Console]::Out.Flush(); [void][Console]::ReadLine() }
+    finally { $file.Dispose() }
+  `], { windowsHide: true, env: { ...process.env, AKARI_E2E_KEEP: key }, stdio: ['pipe', 'pipe', 'ignore'] });
+  started.push(holder);
+  let output = '';
+  holder.stdout.on('data', (chunk) => { output += chunk; });
+  try {
+    assert.equal(await until(() => output.trim(), 'held'), 'held');
+    start(['--minimized']);
+    await sleep(3000);
+    assert.equal(windowState(), 'no-window');
+    assert.equal(await trayHook(env, 'lock'), 0);
+    assert.equal(await until(() => existsSync(marker), true), true);
+    await quit();
+    assert.ok(existsSync(key) && existsSync(marker), 'both files survived the exit');
+
+    start();
+    await attach();
+    await page.waitForSelector('#gate.on[data-mode="lock"]', { timeout: 30000 });
+    assert.equal((await status()).locked, true);
+    assert.equal((await send({ type: 'vault/getAll' })).error?.code, 'LOCKED');
+    assert.match(await page.textContent('#lockStatus'), /keep\.bin/);
+  } finally {
+    holder.stdin.end();
+    if (await waitForExit(holder, 5000) === null) killTree(holder);
+  }
+  // No status/read request here: it would itself retry and mask a missing timer.
+  assert.equal(await until(() => existsSync(key) || existsSync(marker), false, 80000), false);
+  await page.waitForFunction(() => !document.getElementById('lockStatus').textContent.includes('keep.bin'));
+  assert.equal((await status()).locked, true);
 });
 
 test('the context menu: edit items over a field and a selection, none elsewhere', async () => {

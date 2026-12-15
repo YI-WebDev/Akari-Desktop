@@ -5,9 +5,11 @@
 //                                   the focus and has no taskbar button. The F5 test (needs the
 //                                   window in front) and the save-dialog test (the dialog always
 //                                   takes the foreground) are skipped.
-//   node scripts/e2e.mjs --visible  the window is on screen and comes to the front; every test runs.
+//   node scripts/e2e.mjs --visible  the window comes to the front. This enables F5 and the save dialog,
+//                                   but excludes quiet-only app-fill and context-menu checks.
 //
-// Both modes use the real clipboard; the tests put your clipboard text back when they finish.
+// Both modes include clipboard.test.mjs. It uses the real clipboard and restores
+// the original text only while a test value is still present (see TESTING.md).
 
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';

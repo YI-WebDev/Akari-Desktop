@@ -21,6 +21,7 @@ use crate::file::write_atomic;
 use crate::StoreError;
 
 pub const KEEP_FILE_NAME: &str = "keep.bin";
+const REVOKED_FILE_NAME: &str = "keep.revoked";
 const MAX_FILE_BYTES: u64 = 4 * 1024;
 const MARK: &[u8; 4] = b"AKK1";
 const PLAIN_LEN: usize = 4 + 32 + 32;
@@ -116,7 +117,6 @@ mod dpapi {
     }
 }
 
-/// The keep file in the data folder.
 /// How often a lock tries to delete `keep.bin` before giving up, and the wait before each retry (times the
 /// attempt). Windows can refuse a delete for a moment while another process (an antivirus scan, an indexer)
 /// has the file open.
@@ -125,9 +125,9 @@ const REMOVE_RETRY_DELAY: Duration = Duration::from_millis(50);
 
 pub struct KeepFile {
     path: PathBuf,
+    marker: PathBuf,
     entropy: &'static [u8],
-    /// Set when `keep.bin` could not be deleted: the file is still on disk but must not open the vault
-    /// any more in this run (SECURITY-INVARIANTS.md S-5). Cleared once the file is gone or written anew.
+    /// Also remember revocation in memory in case even the marker cannot be written.
     revoked: AtomicBool,
     /// `fs::remove_file`; a test puts a failing one here.
     remove_file: fn(&Path) -> io::Result<()>,
@@ -135,10 +135,12 @@ pub struct KeepFile {
 
 impl KeepFile {
     pub fn new(dir: impl AsRef<Path>) -> Self {
+        let marker = dir.as_ref().join(REVOKED_FILE_NAME);
         Self {
             path: dir.as_ref().join(KEEP_FILE_NAME),
             entropy: ENTROPY,
-            revoked: AtomicBool::new(false),
+            revoked: AtomicBool::new(Self::marker_blocks(&marker)),
+            marker,
             remove_file: |p| fs::remove_file(p),
         }
     }
@@ -147,22 +149,26 @@ impl KeepFile {
         &self.path
     }
 
-    /// The kept key, or `None` if there is none or it cannot be opened (other
-    /// PC, other user, damaged file). A file that cannot be opened is removed.
-    /// A `keep.bin` that opens the vault: on disk and not revoked by a lock that could not delete it.
-    pub fn is_present(&self) -> bool {
-        !self.revoked.load(Ordering::SeqCst) && self.path.is_file()
+    // Only a confirmed absence allows opening. An unreadable, empty or malformed marker still blocks it.
+    fn marker_blocks(marker: &Path) -> bool {
+        !matches!(fs::symlink_metadata(marker), Err(e) if e.kind() == io::ErrorKind::NotFound)
     }
 
-    /// A lock could not delete `keep.bin`, and it is revoked for this run.
+    /// A kept key counts as present only if it can be used.
+    pub fn is_present(&self) -> bool {
+        !self.is_revoked() && self.path.is_file()
+    }
+
+    /// A lock could not delete `keep.bin`, possibly before the last restart.
     pub fn is_revoked(&self) -> bool {
-        self.revoked.load(Ordering::SeqCst)
+        self.revoked.load(Ordering::SeqCst) || Self::marker_blocks(&self.marker)
     }
 
     pub fn get(&self) -> Result<Option<Dek>, StoreError> {
         if self.is_revoked() {
-            // Try again to delete it; either way it does not open the vault.
-            let _ = self.remove();
+            if self.remove().is_err() {
+                eprintln!("[akari] kept key remains revoked; cleanup will be retried");
+            }
             return Ok(None);
         }
         let meta = match fs::metadata(&self.path) {
@@ -185,8 +191,8 @@ impl KeepFile {
     pub fn set(&self, dek: &[u8; 32]) -> Result<(), StoreError> {
         let sealed = dpapi::protect(&seal_plain(dek), self.entropy).map_err(|_| StoreError::Io)?;
         write_atomic(&self.path, &sealed).map_err(|_| StoreError::Io)?;
-        self.revoked.store(false, Ordering::SeqCst);
-        Ok(())
+        // Clear the marker only after the old key has been replaced.
+        self.clear_revocation()
     }
 
     /// Deletes `keep.bin`, retrying a refused delete a few times. If it still cannot be deleted the file is
@@ -194,19 +200,39 @@ impl KeepFile {
     pub fn remove(&self) -> Result<(), StoreError> {
         for attempt in 1..=REMOVE_ATTEMPTS {
             match (self.remove_file)(&self.path) {
-                Ok(()) => return self.gone(),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.gone(),
+                Ok(()) => return self.clear_revocation(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.clear_revocation(),
                 // A folder in the way is not a key; leave it to the user.
-                Err(_) if self.path.is_dir() => return self.gone(),
-                Err(_) if attempt < REMOVE_ATTEMPTS => thread::sleep(REMOVE_RETRY_DELAY * attempt),
-                Err(_) => {}
+                Err(_) if self.path.is_dir() => return self.clear_revocation(),
+                Err(_) => {
+                    // Persist revocation before the first wait: even a crash during a retry must stay locked.
+                    self.revoke();
+                    if attempt < REMOVE_ATTEMPTS {
+                        thread::sleep(REMOVE_RETRY_DELAY * attempt);
+                    }
+                }
             }
         }
-        self.revoked.store(true, Ordering::SeqCst);
         Err(StoreError::Io)
     }
 
-    fn gone(&self) -> Result<(), StoreError> {
+    fn revoke(&self) {
+        self.revoked.store(true, Ordering::SeqCst);
+        if fs::symlink_metadata(&self.marker).is_err() && write_atomic(&self.marker, b"revoked\n").is_err() {
+            // Never truncate through a link. An atomic replacement may still work if only the marker is blocked.
+            if write_atomic(&self.path, &[]).is_err() {
+                eprintln!("[akari] kept key could not be invalidated on disk; check it before restarting");
+            }
+        }
+    }
+
+    fn clear_revocation(&self) -> Result<(), StoreError> {
+        if let Err(e) = fs::remove_file(&self.marker) {
+            if e.kind() != io::ErrorKind::NotFound {
+                self.revoked.store(true, Ordering::SeqCst);
+                return Err(StoreError::Io);
+            }
+        }
         self.revoked.store(false, Ordering::SeqCst);
         Ok(())
     }
@@ -271,6 +297,10 @@ mod tests {
             if CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
                 Err(denied())
             } else {
+                // A process stopped during the backoff must not reopen the undeleted key.
+                let restarted = KeepFile::new(p.parent().unwrap());
+                assert!(restarted.is_revoked());
+                assert!(!restarted.is_present());
                 fs::remove_file(p)
             }
         });
@@ -278,6 +308,53 @@ mod tests {
         assert_eq!(keep.remove(), Ok(()));
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);
         assert!(!keep.path().exists());
+        assert!(!dir.0.join(REVOKED_FILE_NAME).exists());
+        assert!(!keep.is_revoked());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_dpapi_key_never_reopens_after_restart_and_cleanup_is_retried() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = TempDir::new("keep-restart");
+        let marker = dir.0.join("keep.revoked");
+        let keep = KeepFile::new(&dir.0);
+        keep.set(&DEK).unwrap();
+        // Permit reads but not deletion, like an indexer holding the key file open.
+        let handle = fs::OpenOptions::new().read(true).share_mode(1).open(keep.path()).unwrap();
+        assert_eq!(keep.remove(), Err(StoreError::Io));
+        drop(keep);
+        let restarted = KeepFile::new(&dir.0);
+        assert!(restarted.is_revoked());
+        assert!(!restarted.is_present());
+        assert!(restarted.get().unwrap().is_none());
+        assert!(restarted.path().is_file());
+        assert_eq!(fs::read(&marker).unwrap(), b"revoked\n");
+        drop(handle);
+        assert!(restarted.get().unwrap().is_none());
+        assert!(!restarted.path().exists());
+        assert!(!marker.exists());
+        assert!(!restarted.is_revoked());
+    }
+
+    #[test]
+    fn a_marker_without_a_key_is_cleaned_and_a_blocked_marker_keeps_the_store_closed() {
+        let dir = TempDir::new("keep-marker");
+        let marker = dir.0.join("keep.revoked");
+        fs::write(&marker, []).unwrap();
+        let keep = KeepFile::new(&dir.0);
+        assert!(keep.is_revoked());
+        assert_eq!(keep.get(), Ok(None));
+        assert!(!marker.exists());
+        fs::create_dir(&marker).unwrap();
+        fs::write(keep.path(), b"dummy").unwrap();
+        assert!(!keep.is_present());
+        assert_eq!(keep.remove(), Err(StoreError::Io));
+        assert!(keep.is_revoked());
+        assert!(marker.is_dir());
+        fs::remove_dir(&marker).unwrap();
+        assert_eq!(keep.remove(), Ok(()));
         assert!(!keep.is_revoked());
     }
 
@@ -314,6 +391,8 @@ mod tests {
         keep.set(&DEK).unwrap();
         assert!(keep.is_present(), "the user chose never-lock again");
         assert_eq!(keep.get().unwrap().as_deref(), Some(&DEK));
+        assert!(!dir.0.join("keep.revoked").exists());
+        assert_eq!(KeepFile::new(&dir.0).get().unwrap().as_deref(), Some(&DEK));
     }
 
     #[cfg(windows)]
