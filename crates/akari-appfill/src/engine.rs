@@ -90,8 +90,11 @@ pub enum FillSummary {
 }
 
 impl FillReport {
-    const NONE: FillReport =
-        FillReport { username: FieldResult::NotAttempted, password: FieldResult::NotAttempted, code: FieldResult::NotAttempted };
+    const NONE: FillReport = FillReport {
+        username: FieldResult::NotAttempted,
+        password: FieldResult::NotAttempted,
+        code: FieldResult::NotAttempted,
+    };
 
     fn all(&self) -> [FieldResult; 3] {
         [self.username, self.password, self.code]
@@ -104,7 +107,9 @@ impl FillReport {
     /// True when the login counts as used (`appfill/used`): something was
     /// entered and nothing went wrong.
     pub fn succeeded(&self) -> bool {
-        let bad = |r: &FieldResult| matches!(r, FieldResult::Unverified | FieldResult::TargetChanged | FieldResult::Failed(_));
+        let bad = |r: &FieldResult| {
+            matches!(r, FieldResult::Unverified | FieldResult::TargetChanged | FieldResult::Failed(_))
+        };
         self.all().contains(&FieldResult::Filled) && !self.all().iter().any(bad)
     }
 
@@ -367,7 +372,9 @@ impl Engine {
             };
             match attempt {
                 Ok(record) => break record,
-                Err(r) if recheck::may_settle(&r) && p.clock.now() + FOCUS_POLL <= settle_until => p.clock.sleep(FOCUS_POLL),
+                Err(r) if recheck::may_settle(&r) && p.clock.now() + FOCUS_POLL <= settle_until => {
+                    p.clock.sleep(FOCUS_POLL)
+                }
                 Err(r) => return Err(r),
             }
         };
@@ -388,7 +395,13 @@ impl Engine {
                 } else {
                     self.guess_password(hwnd, &focused, &budget)
                 };
-                let plan = plan_login(focused.is_password, username.is_empty(), password.is_empty(), &snap.password_guess, &now_guess);
+                let plan = plan_login(
+                    focused.is_password,
+                    username.is_empty(),
+                    password.is_empty(),
+                    &snap.password_guess,
+                    &now_guess,
+                );
 
                 // 10.5: user name first; if it fails, the password stays out.
                 if plan.username_into_focused {
@@ -413,7 +426,14 @@ impl Engine {
 
     /// One `SetValue`, with the cheap foreground check right before it
     /// (§10.3 last bullet).
-    fn set(&self, hwnd: WindowId, target: &RuntimeId, value: &Secret, read_back: bool, budget: &Budget<'_>) -> FieldResult {
+    fn set(
+        &self,
+        hwnd: WindowId,
+        target: &RuntimeId,
+        value: &Secret,
+        read_back: bool,
+        budget: &Budget<'_>,
+    ) -> FieldResult {
         let p = &self.ports;
         if p.foreground.current() != Some(hwnd) {
             return FieldResult::TargetChanged;
@@ -464,7 +484,10 @@ mod tests {
         assert_eq!(snap.signature, SignatureResult::ok("Example Corp"));
         assert!(!snap.focused.is_password);
         assert_eq!(snap.password_guess, PasswordGuess::Found(w.rid("pass")));
-        assert_eq!(w.calls(), ["own", "window", "desktop", "session", "facts", "hung", "early", "uia.focused", "uia.edits"]);
+        assert_eq!(
+            w.calls(),
+            ["own", "window", "desktop", "session", "facts", "hung", "early", "uia.focused", "uia.edits"]
+        );
         assert_eq!(w.signer_calls(), 1);
     }
 
@@ -585,7 +608,10 @@ mod tests {
     #[test]
     fn browsers_by_name_and_by_original_filename() {
         let w = World::login_form();
-        w.edit(|s| s.process = Ok(World::process_with(World::token(), r"C:\Program Files\Google\Chrome\Application\chrome.exe")));
+        w.edit(|s| {
+            s.process =
+                Ok(World::process_with(World::token(), r"C:\Program Files\Google\Chrome\Application\chrome.exe"))
+        });
         assert_eq!(refused(w.capture()), (Reason::Browser, Detail::None));
 
         let w = World::login_form();
@@ -661,7 +687,10 @@ mod tests {
         let w = World::login_form();
         w.edit(|s| {
             s.el("user").probe.ancestry = AncestryProbe {
-                documents: vec![DocumentProbe { runtime_id: RuntimeId(vec![7]), scheme: DocScheme::from_value("https://example.com/login") }],
+                documents: vec![DocumentProbe {
+                    runtime_id: RuntimeId(vec![7]),
+                    scheme: DocScheme::from_value("https://example.com/login"),
+                }],
                 reached_window: true,
             }
         });
@@ -902,7 +931,11 @@ mod tests {
             (|s| s.steal_foreground(), Reason::TargetChanged, Detail::ForegroundDiffers),
             (|s| s.window.as_mut().unwrap().pid = 9, Reason::TargetChanged, Detail::OwnerDiffers),
             (|s| s.identity.as_mut().unwrap().created += 1, Reason::TargetChanged, Detail::ProcessDiffers),
-            (|s| s.identity.as_mut().unwrap().exe_path = r"C:\Temp\x.exe".into(), Reason::TargetChanged, Detail::ExeDiffers),
+            (
+                |s| s.identity.as_mut().unwrap().exe_path = r"C:\Temp\x.exe".into(),
+                Reason::TargetChanged,
+                Detail::ExeDiffers,
+            ),
             (|s| s.window.as_mut().unwrap().class = "Other".into(), Reason::TargetChanged, Detail::ClassDiffers),
             (|s| s.window.as_mut().unwrap().minimized = true, Reason::TargetChanged, Detail::Minimized),
             (|s| s.desktop_default = Some(false), Reason::OtherDesktop, Detail::DesktopNotDefault),
@@ -913,7 +946,10 @@ mod tests {
             (
                 |s| {
                     s.el("user").probe.ancestry = AncestryProbe {
-                        documents: vec![DocumentProbe { runtime_id: RuntimeId(vec![7]), scheme: DocScheme::from_value("about:blank") }],
+                        documents: vec![DocumentProbe {
+                            runtime_id: RuntimeId(vec![7]),
+                            scheme: DocScheme::from_value("about:blank"),
+                        }],
                         reached_window: true,
                     }
                 },
@@ -989,7 +1025,10 @@ mod tests {
         let snap = w.capture().unwrap();
         // The re-check sees the right window; the check before SetValue does not.
         w.edit(|s| s.foreground_changes_after = Some(1));
-        assert_eq!(fill_refused(w.fill(&snap, login("alice-test", "pw-test-1"))), (Reason::TargetChanged, Detail::ForegroundDiffers));
+        assert_eq!(
+            fill_refused(w.fill(&snap, login("alice-test", "pw-test-1"))),
+            (Reason::TargetChanged, Detail::ForegroundDiffers)
+        );
         assert_eq!(w.value("user"), "");
         assert_eq!(w.value("pass"), "");
     }
@@ -1015,7 +1054,10 @@ mod tests {
         let snap = w.capture().unwrap();
         w.edit(|s| {
             s.el("pass").probe.ancestry = AncestryProbe {
-                documents: vec![DocumentProbe { runtime_id: RuntimeId(vec![7]), scheme: DocScheme::from_value("https://example.com/") }],
+                documents: vec![DocumentProbe {
+                    runtime_id: RuntimeId(vec![7]),
+                    scheme: DocScheme::from_value("https://example.com/"),
+                }],
                 reached_window: true,
             }
         });

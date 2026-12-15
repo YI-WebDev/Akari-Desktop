@@ -122,6 +122,24 @@ export async function findPage(browser, pathPart = '/src/popup/popup.html', ms =
   return null;
 }
 
+export async function watchPageErrors(page, problems) {
+  // Log.enable / Runtime.enable replay what the page logged before we attached,
+  // so the first load is covered without reloading (a reload aborts in-flight IPC).
+  const cdp = await page.context().newCDPSession(page);
+  const note = (where, level, text, url = '') => {
+    // Chromium asks for /favicon.ico on its own; Tauri answers a missing asset with 500.
+    if (/\/favicon\.ico$/.test(url)) return;
+    if (level === 'error' || /IPC custom protocol failed|Content Security Policy|Refused to/i.test(text)) {
+      problems.push(`${where} ${level}: ${text} ${url}`.trim());
+    }
+  };
+  cdp.on('Log.entryAdded', ({ entry }) => note('log', entry.level, entry.text, entry.url));
+  cdp.on('Runtime.consoleAPICalled', (e) => note('console', e.type, e.args.map((a) => a.value ?? a.description ?? '').join(' ')));
+  cdp.on('Runtime.exceptionThrown', (e) => problems.push(`exception: ${e.exceptionDetails.exception?.description ?? e.exceptionDetails.text}`));
+  await cdp.send('Log.enable');
+  await cdp.send('Runtime.enable');
+}
+
 export function waitForExit(child, ms) {
   return new Promise((resolveExit) => {
     if (child.exitCode !== null) return resolveExit(child.exitCode);
@@ -153,7 +171,8 @@ export const systemEvent = (pid, event) => script('system-event.ps1', '-ProcessI
  * key is pressed and nothing reaches any other app. `id` is the id the key was
  * registered with (the app writes it to stderr in quiet mode).
  */
-export const hotkeyEvent = (pid, id) => script('hotkey-event.ps1', '-Action', 'post', '-ProcessId', pid, '-Id', id);
+export const hotkeyEvent = (pid, id, key) => script('hotkey-event.ps1', '-Action', 'post', '-ProcessId', pid, '-Id', id,
+  '-Key', key.split('+').at(-1));
 
 /** The script that holds Ctrl+Shift+Alt+F22 for `seconds`, as another app would. Resolves once it holds the key. */
 export function holdHotkey(seconds) {
@@ -204,13 +223,28 @@ export async function until(read, want, ms = 15000, every = 300) {
   return got;
 }
 
+// A busy Windows executable can fail synchronously before spawn creates a process.
+// Once a helper exists, never send its tray action a second time.
+export async function startTrayHelper(start) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return start();
+    } catch (error) {
+      if (error.code !== 'EBUSY' || attempt >= 3) throw error;
+      await sleep(100 * attempt);
+    }
+  }
+}
+
 /**
  * Does what the tray menu does, in the running app: a second launch with
  * `--akari-test=open|lock|quit|peek` hands the request over and exits
  * (debug builds only). Returns the second process's exit code.
  */
 export async function trayHook(env, what, extraArgs = []) {
-  const second = spawn(exe, [`--akari-test=${what}`, ...extraArgs], { env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '' }, stdio: 'ignore' });
+  const second = await startTrayHelper(() => spawn(exe, [`--akari-test=${what}`, ...extraArgs], {
+    env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '' }, stdio: 'ignore',
+  }));
   const code = await waitForExit(second, 20000);
   if (code === null) second.kill();
   return code;

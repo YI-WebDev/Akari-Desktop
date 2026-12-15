@@ -55,11 +55,18 @@ pub enum Warning {
     SignatureInvalid,
     SignatureUnknown,
     /// The link was saved with another signer.
-    SignerChanged { previous: String, current: String },
+    SignerChanged {
+        previous: String,
+        current: String,
+    },
     /// The link was saved with a signer; now there is none. The strong one.
-    SignatureLost { previous: String },
+    SignatureLost {
+        previous: String,
+    },
     /// The link was saved without a signer; now there is one.
-    PreviouslyUnsigned { current: String },
+    PreviouslyUnsigned {
+        current: String,
+    },
 }
 
 /// Stable identifiers for the picker.
@@ -111,7 +118,9 @@ pub fn app_warning(now: &SignatureResult) -> Option<Warning> {
 pub fn link_warning(saved_signer: Option<&str>, now: &SignatureResult) -> Option<Warning> {
     match (saved_signer, now.signer()) {
         (Some(prev), Some(cur)) if prev == cur => None,
-        (Some(prev), Some(cur)) => Some(Warning::SignerChanged { previous: prev.to_string(), current: cur.to_string() }),
+        (Some(prev), Some(cur)) => {
+            Some(Warning::SignerChanged { previous: prev.to_string(), current: cur.to_string() })
+        }
         (Some(prev), None) => Some(Warning::SignatureLost { previous: prev.to_string() }),
         (None, Some(cur)) => Some(Warning::PreviouslyUnsigned { current: cur.to_string() }),
         (None, None) => app_warning(now),

@@ -242,7 +242,9 @@ fn another_window_in_front_stops_the_fill() {
 
 #[test]
 fn a_window_that_cannot_be_brought_back_stops_the_fill() {
-    for (error, detail) in [(RestoreError::NotForeground, Detail::NotRestored), (RestoreError::Minimized, Detail::Minimized)] {
+    for (error, detail) in
+        [(RestoreError::NotForeground, Detail::NotRestored), (RestoreError::Minimized, Detail::Minimized)]
+    {
         let mut rig = Rig::new("login");
         rig.focus("user");
         let view = rig.open();
@@ -321,7 +323,10 @@ fn only_elements_seen_in_this_fill_can_be_set() {
     let set = rig.uia.set_value(rig.app.top, &user.runtime_id, &Secret::new("x".into()), false, UIA);
     assert_eq!(set, Err(UiaError::UnknownElement));
     let made_up = akari_appfill::snapshot::RuntimeId(vec![42, 1]);
-    assert_eq!(rig.uia.set_value(rig.app.top, &made_up, &Secret::new("x".into()), false, UIA), Err(UiaError::UnknownElement));
+    assert_eq!(
+        rig.uia.set_value(rig.app.top, &made_up, &Secret::new("x".into()), false, UIA),
+        Err(UiaError::UnknownElement)
+    );
     assert!(pass.is_password);
     assert_eq!(rig.app.hash("user"), empty_hash());
 }
@@ -339,7 +344,13 @@ fn an_unresponsive_app_times_out_and_nothing_arrives_late() {
 
     // The value is refused quickly, long before the app wakes up.
     let started = Instant::now();
-    let set = rig.uia.set_value(rig.app.top, &user.runtime_id, &Secret::new("late-value".into()), true, Duration::from_secs(1));
+    let set = rig.uia.set_value(
+        rig.app.top,
+        &user.runtime_id,
+        &Secret::new("late-value".into()),
+        true,
+        Duration::from_secs(1),
+    );
     println!("set_value on a hung app: {set:?} after {:?}", started.elapsed());
     assert_eq!(set, Err(UiaError::Timeout));
     assert!(started.elapsed() < Duration::from_millis(1400), "took {:?}", started.elapsed());
@@ -358,7 +369,10 @@ fn an_unresponsive_app_times_out_and_nothing_arrives_late() {
 
     // And the layer works again afterwards.
     let user = rig.uia.focused(rig.app.top, UIA).unwrap();
-    assert_eq!(rig.uia.set_value(rig.app.top, &user.runtime_id, &Secret::new("ok".into()), true, UIA), Ok(ReadBack::Match));
+    assert_eq!(
+        rig.uia.set_value(rig.app.top, &user.runtime_id, &Secret::new("ok".into()), true, UIA),
+        Ok(ReadBack::Match)
+    );
 }
 
 // ---- tickets with the real layer (§13.4) ----
@@ -444,8 +458,21 @@ fn our_own_window_is_not_filled() {
     // without activation and off screen, like the test app.
     // SAFETY: created, used and destroyed on this thread.
     let own = unsafe {
-        let hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("own window"), WS_POPUP, -20000, -20000, 100, 50, None, None, None, None)
-            .expect("create a window");
+        let hwnd = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("own window"),
+            WS_POPUP,
+            -20000,
+            -20000,
+            100,
+            50,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("create a window");
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         hwnd
     };
@@ -475,14 +502,25 @@ fn a_window_that_does_not_exist_or_no_window_at_all_is_refused() {
 fn a_link_saved_with_a_signer_warns_when_the_app_is_unsigned() {
     // The login was linked to this exe name when it was signed by "Test
     // Signer Corp"; the test app has no signature.
-    let link = |signer: Option<&str>| AppLink { exe: "akari-appfill-testapp.exe".into(), signer: signer.map(Into::into), title: None };
-    let items = vec![item("other", vec![]), item("a", vec![link(Some("Test Signer Corp"))]), item("unsigned-link", vec![link(None)])];
+    let link = |signer: Option<&str>| AppLink {
+        exe: "akari-appfill-testapp.exe".into(),
+        signer: signer.map(Into::into),
+        title: None,
+    };
+    let items = vec![
+        item("other", vec![]),
+        item("a", vec![link(Some("Test Signer Corp"))]),
+        item("unsigned-link", vec![link(None)]),
+    ];
     let mut rig = Rig::with(TestApp::start("login"), items);
     rig.focus("user");
     let view = rig.open();
     assert_eq!(view.linked, 2);
     assert_eq!(view.rows[0].id, "a");
-    assert_eq!((view.rows[0].strength, view.rows[0].warning), (Some(Strength::Warned), Some(WarningCode::SignatureLost)));
+    assert_eq!(
+        (view.rows[0].strength, view.rows[0].warning),
+        (Some(Strength::Warned), Some(WarningCode::SignatureLost))
+    );
     assert_eq!(view.rows[0].previous_signer.as_deref(), Some("Test Signer Corp"));
     assert_eq!(view.rows[1].warning, Some(WarningCode::Unsigned));
     assert_eq!(view.rows[2].strength, None);
@@ -492,7 +530,8 @@ fn a_link_saved_with_a_signer_warns_when_the_app_is_unsigned() {
 
     // A warning does not stop the fill, and "link this app" stores what the
     // snapshot says: the exe name and no signer.
-    let chosen = rig.coordinator.choose(view.ticket.as_deref().unwrap(), "a", SecretKind::Login, true, PICKER_LABEL).unwrap();
+    let chosen =
+        rig.coordinator.choose(view.ticket.as_deref().unwrap(), "a", SecretKind::Login, true, PICKER_LABEL).unwrap();
     assert_eq!(chosen.view.result, Some(FillSummary::UsernameAndPassword));
     assert_eq!(chosen.linked, Some(true));
     assert_eq!(rig.relay.links(), [("a".to_string(), link(None))]);
@@ -557,7 +596,10 @@ fn uia_facts_of_win32_edit_controls() {
     let user = rig.uia.focused(rig.app.top, UIA).unwrap();
     assert_eq!(user.control, ControlKind::Edit);
     assert_eq!(user.pid, rig.app.pid());
-    assert_eq!((user.framework_id.as_str(), user.class_name.as_str(), user.automation_id.as_str()), ("Win32", "Edit", "101"));
+    assert_eq!(
+        (user.framework_id.as_str(), user.class_name.as_str(), user.automation_id.as_str()),
+        ("Win32", "Edit", "101")
+    );
     assert!(user.has_value_pattern && user.is_enabled && !user.is_password);
     assert_eq!(user.is_read_only, Some(false));
     assert_eq!(user.root_hwnd, Some(rig.app.top));
@@ -614,7 +656,8 @@ fn manual_focus_returns_after_the_target_is_brought_back() {
     let ports = akari_appfill::win::ports();
     let engine = akari_appfill::Engine::new(ports.clone());
     let target = manual_window();
-    let snapshot = engine.capture(Some(target), ports.clock.now(), &mut |_, _| {}).expect("capture while the field is focused");
+    let snapshot =
+        engine.capture(Some(target), ports.clock.now(), &mut |_, _| {}).expect("capture while the field is focused");
     std::thread::sleep(Duration::from_secs(5));
     // From a process that is not in front this is expected to be refused by
     // Windows; inside Akari the picker is in front at this point.

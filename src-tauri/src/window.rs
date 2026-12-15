@@ -82,7 +82,8 @@ mod webview2 {
     use crate::testenv;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2Settings, ICoreWebView2Settings3,
-        ICoreWebView2Settings4, ICoreWebView2_11, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+        ICoreWebView2Settings4, ICoreWebView2_11, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
     };
     use webview2_com::{take_pwstr, ContextMenuRequestedEventHandler};
     use windows::core::{Interface, BOOL, PWSTR};
@@ -134,7 +135,10 @@ mod webview2 {
                 // E2E quiet mode: say what the menu would hold, and never pop one up.
                 let quiet = testenv::quiet();
                 if quiet {
-                    eprintln!("[akari] context menu: {}", if kept.is_empty() { "none".to_owned() } else { kept.join(",") });
+                    eprintln!(
+                        "[akari] context menu: {}",
+                        if kept.is_empty() { "none".to_owned() } else { kept.join(",") }
+                    );
                 }
                 if kept.is_empty() || quiet {
                     // SAFETY: as above.
@@ -144,7 +148,8 @@ mod webview2 {
             Ok(())
         }));
         let mut token = 0i64;
-        let installed = core.cast::<ICoreWebView2_11>().and_then(|core| core.add_ContextMenuRequested(&handler, &mut token));
+        let installed =
+            core.cast::<ICoreWebView2_11>().and_then(|core| core.add_ContextMenuRequested(&handler, &mut token));
         if installed.is_err() {
             let _ = settings.SetAreDefaultContextMenusEnabled(false);
         }
@@ -240,7 +245,8 @@ pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
 /// Creates `main` with every restriction applied, and shows it as asked.
 /// Call from the lifecycle worker thread only.
 pub fn build_main(app: &AppHandle, show_as: Show) -> tauri::Result<WebviewWindow> {
-    let config = app.config().app.windows.iter().find(|w| w.label == MAIN_LABEL).cloned().ok_or(tauri::Error::WindowNotFound)?;
+    let config =
+        app.config().app.windows.iter().find(|w| w.label == MAIN_LABEL).cloned().ok_or(tauri::Error::WindowNotFound)?;
     let opener = app.clone();
     let mut builder = WebviewWindowBuilder::from_config(app, &config)?;
     let quiet = testenv::quiet();
@@ -308,7 +314,20 @@ mod tests {
         for name in ["cut", "copy", "paste", "selectAll"] {
             assert!(keep_context_item(name, true), "{name}");
         }
-        for name in ["back", "forward", "reload", "saveAs", "print", "inspectElement", "share", "webCapture", "other", "pasteAndMatchStyle", "undo", ""] {
+        for name in [
+            "back",
+            "forward",
+            "reload",
+            "saveAs",
+            "print",
+            "inspectElement",
+            "share",
+            "webCapture",
+            "other",
+            "pasteAndMatchStyle",
+            "undo",
+            "",
+        ] {
             assert!(!keep_context_item(name, true), "{name}");
         }
         assert!(!keep_context_item("copy", false), "not a plain command (a separator or a submenu)");

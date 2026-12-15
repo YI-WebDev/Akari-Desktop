@@ -24,7 +24,8 @@ use support::*;
 const UIA: Duration = Duration::from_secs(4);
 
 fn dotnet_app() -> PathBuf {
-    let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(r"tests\apps\dotnet_login\bin\Debug\net9.0-windows\AkariTestDotnetLogin.exe");
+    let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(r"tests\apps\dotnet_login\bin\Debug\net9.0-windows\AkariTestDotnetLogin.exe");
     assert!(exe.exists(), "build the .NET test app first: dotnet build crates/akari-appfill/tests/apps/dotnet_login");
     exe
 }
@@ -79,7 +80,10 @@ fn fills_a_login(ui: &str, scene: &str) {
     assert_eq!(rig.app.hash("pass"), sha256_hex(PASSWORD), "{ui}");
     let events = rig.app.drain_events();
     println!("{ui}/{scene}: events after the fill: {events:?}");
-    assert!(events.contains(&"change user".to_string()) && events.contains(&"change pass".to_string()), "{ui}: {events:?}");
+    assert!(
+        events.contains(&"change user".to_string()) && events.contains(&"change pass".to_string()),
+        "{ui}: {events:?}"
+    );
 }
 
 #[test]

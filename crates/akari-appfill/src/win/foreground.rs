@@ -11,8 +11,8 @@ use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, UOI_NAME,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, InternalGetWindowText, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
-    SetForegroundWindow,
+    GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, InternalGetWindowText, IsHungAppWindow, IsIconic,
+    IsWindow, IsWindowVisible, SetForegroundWindow,
 };
 
 /// §10.2 step 3: look every 50 ms, give up after 500 ms.

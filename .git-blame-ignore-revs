@@ -1,0 +1,3 @@
+# Formatting-only commits: git blame --ignore-revs-file .git-blame-ignore-revs (GitHub uses it on its own).
+# rustfmt with rustfmt.toml
+2e2e960c2df0d3bf2a03429609a33187ac5059ca

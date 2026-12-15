@@ -44,7 +44,10 @@ use std::time::{Duration, Instant};
 use akari_appfill::engine::Engine;
 use akari_appfill::ports::UiPrefs;
 use akari_appfill::snapshot::{ProcessFacts, Rect};
-use akari_appfill::{Coordinator, CopyField, FillOutcome, HotkeyOutcome, OsEntropy, Refusal, RevokeCause, SecretKind, ViewKind, WindowId, PICKER_LABEL};
+use akari_appfill::{
+    Coordinator, CopyField, FillOutcome, HotkeyOutcome, OsEntropy, Refusal, RevokeCause, SecretKind, ViewKind,
+    WindowId, PICKER_LABEL,
+};
 use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -90,9 +93,15 @@ pub enum Msg {
     /// The start of the app, and every change of `appFill` or `shortcut`.
     Settings,
     /// The shortcut. `hwnd` is the foreground window read in the handler.
-    Hotkey { hwnd: Option<WindowId>, pressed: Instant },
+    Hotkey {
+        hwnd: Option<WindowId>,
+        pressed: Instant,
+    },
     /// The quick search shortcut. `hwnd` only says which monitor to use.
-    Search { hwnd: Option<WindowId>, pressed: Instant },
+    Search {
+        hwnd: Option<WindowId>,
+        pressed: Instant,
+    },
     /// A data key appeared in the session.
     Unlocked,
     /// A lock (or sleep) revoked the ticket.
@@ -103,11 +112,29 @@ pub enum Msg {
     PickerFocus,
     /// The candidate window was destroyed.
     PickerGone,
-    Choose { label: String, ticket: String, item_id: String, kind: SecretKind, reply: Reply<()> },
-    Copy { label: String, ticket: String, item_id: String, field: CopyField, reply: Reply<bool> },
-    Cancel { label: String, ticket: Option<String> },
+    Choose {
+        label: String,
+        ticket: String,
+        item_id: String,
+        kind: SecretKind,
+        reply: Reply<()>,
+    },
+    Copy {
+        label: String,
+        ticket: String,
+        item_id: String,
+        field: CopyField,
+        reply: Reply<bool>,
+    },
+    Cancel {
+        label: String,
+        ticket: Option<String>,
+    },
     /// The size of the menu in the candidate window, in CSS pixels.
-    Layout { width: f64, height: f64 },
+    Layout {
+        width: f64,
+        height: f64,
+    },
     /// The user is dragging the candidate window: it stays where they put it.
     Dragged,
     /// The candidate window was resized or its monitor's scale changed.
@@ -219,7 +246,14 @@ impl AppFill {
     }
 
     /// `appfill_reply`. The same answer whether the reply was taken or not.
-    pub fn reply(&self, label: &str, req_id: &str, ok: bool, data: Option<Value>, error: Option<&str>) -> CmdResult<()> {
+    pub fn reply(
+        &self,
+        label: &str,
+        req_id: &str,
+        ok: bool,
+        data: Option<Value>,
+        error: Option<&str>,
+    ) -> CmdResult<()> {
         // The relay checks the window again and wipes what it does not take.
         let from_main = label == MAIN_LABEL;
         self.relay.reply(label, req_id, ok, data, error);
@@ -365,7 +399,13 @@ impl Page for MainPage {
 /// FileDescription, else ProductName, else the file name (§9.3).
 fn app_name(process: &ProcessFacts) -> String {
     let exe = process.exe();
-    [&process.version.description, &process.version.product].into_iter().flatten().map(|s| s.trim()).find(|s| !s.is_empty()).unwrap_or(&exe).to_owned()
+    [&process.version.description, &process.version.product]
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .unwrap_or(&exe)
+        .to_owned()
 }
 
 /// "{app} に入力するには、ロックを解除してください". The name is whatever the
@@ -413,7 +453,9 @@ struct PickerWin {
 enum Phase {
     Idle,
     /// The lock screen is in front; a ticket waits for the data key.
-    AwaitingUnlock { main_was_shown: bool },
+    AwaitingUnlock {
+        main_was_shown: bool,
+    },
 }
 
 struct Worker {
@@ -481,16 +523,32 @@ impl Worker {
         let wanted = shortcut::wanted(&settings, test.as_ref());
         let wanted_search = shortcut::wanted_search(&settings, test.as_ref()).unwrap_or(None);
         // Not the main thread: the plugin carries the call out there and this waits.
-        shortcut::follow_settings(&self.fill.shortcuts, &self.fill.search_shortcuts, &shortcut::Plugin(&self.app), &settings, test.as_ref());
+        shortcut::follow_settings(
+            &self.fill.shortcuts,
+            &self.fill.search_shortcuts,
+            &shortcut::Plugin(&self.app),
+            &settings,
+            test.as_ref(),
+        );
         // The id is what Windows passes with WM_HOTKEY; a test posts that message.
         let id = |key: &Option<String>| key.as_deref().and_then(shortcut::parse).map_or(0, |s| s.id());
         trace(|| {
             let error = self.fill.shortcuts.error();
-            format!("shortcut registered={} id={} error={}", wanted.is_some() && error.is_none(), id(&wanted), error.unwrap_or("-"))
+            format!(
+                "shortcut registered={} id={} error={}",
+                wanted.is_some() && error.is_none(),
+                id(&wanted),
+                error.unwrap_or("-")
+            )
         });
         trace(|| {
             let error = self.fill.search_shortcuts.error();
-            format!("search key registered={} id={} error={}", wanted_search.is_some() && error.is_none(), id(&wanted_search), error.unwrap_or("-"))
+            format!(
+                "search key registered={} id={} error={}",
+                wanted_search.is_some() && error.is_none(),
+                id(&wanted_search),
+                error.unwrap_or("-")
+            )
         });
         let now = (settings.app_fill, settings.quick_search);
         let switched_off = self.features.is_some_and(|(fill, search)| (fill && !now.0) || (search && !now.1));
@@ -529,7 +587,18 @@ impl Worker {
             return;
         };
         let placement = Placement { x: 0, y: 0, above: false };
-        self.picker = Some(PickerWin { window, hwnd, registered: false, was_foreground: false, anchor: None, placement, work: None, menu_height: None, menu_css: None, close_at: None });
+        self.picker = Some(PickerWin {
+            window,
+            hwnd,
+            registered: false,
+            was_foreground: false,
+            anchor: None,
+            placement,
+            work: None,
+            menu_height: None,
+            menu_css: None,
+            close_at: None,
+        });
     }
 
     /// Places the window (creating it if the `early` hook did not) and puts
@@ -660,7 +729,8 @@ impl Worker {
         // A notice or a result that is still up makes room for the new press.
         // A live list stays (the quick search's too): the coordinator ignores
         // the press (§2.4).
-        let live = matches!(coordinator.view().map(|v| v.kind), Some(ViewKind::Fill | ViewKind::Copy | ViewKind::Search));
+        let live =
+            matches!(coordinator.view().map(|v| v.kind), Some(ViewKind::Fill | ViewKind::Copy | ViewKind::Search));
         if self.picker.is_some() && !live {
             self.close_picker();
         }
@@ -680,7 +750,10 @@ impl Worker {
             // will be shown.
             if !locked && self.picker.is_none() {
                 let app = self.app.clone();
-                building = std::thread::Builder::new().name("akari-picker-build".into()).spawn(move || picker::build(&app)).ok();
+                building = std::thread::Builder::new()
+                    .name("akari-picker-build".into())
+                    .spawn(move || picker::build(&app))
+                    .ok();
             }
         });
         // The helper only builds; from here on this thread owns the window again.
@@ -845,7 +918,9 @@ impl Worker {
         let coordinator = self.fill.coordinator().ok_or(Refusal::bare(akari_appfill::Reason::InvalidTicket))?;
         let chosen = coordinator.choose(ticket, item_id, kind, LINK_THIS_APP, label)?;
         let ok = matches!(&chosen.outcome, FillOutcome::Done(report) if report.succeeded());
-        trace(|| format!("fill done result={:?} reason={}", chosen.view.result, chosen.view.reason.map_or("-", |r| r.code())));
+        trace(|| {
+            format!("fill done result={:?} reason={}", chosen.view.result, chosen.view.reason.map_or("-", |r| r.code()))
+        });
         if let Some(p) = self.picker.as_mut() {
             p.close_at = Some(Instant::now() + if ok { RESULT_OK } else { RESULT_FAILED });
         }
@@ -871,7 +946,9 @@ impl Worker {
         if cfg!(debug_assertions) {
             use akari_appfill::VaultRelay;
             let line = match self.fill.relay.index() {
-                Ok(index) => format!("ok locked={} items={} language={}", index.locked, index.items.len(), index.ui.language),
+                Ok(index) => {
+                    format!("ok locked={} items={} language={}", index.locked, index.items.len(), index.ui.language)
+                }
                 Err(e) => format!("error {e:?}"),
             };
             eprintln!("[akari] appfill relay: index {line}");
@@ -959,7 +1036,17 @@ impl Worker {
 /// Starts the coordinator thread.
 pub fn spawn(app: AppHandle, fill: Arc<AppFill>, queue: Receiver<Msg>) -> std::io::Result<()> {
     std::thread::Builder::new().name("akari-appfill".into()).spawn(move || {
-        Worker { app, fill, picker: None, phase: Phase::Idle, target: None, searching: false, near: None, features: None }.run(queue);
+        Worker {
+            app,
+            fill,
+            picker: None,
+            phase: Phase::Idle,
+            target: None,
+            searching: false,
+            near: None,
+            features: None,
+        }
+        .run(queue);
     })?;
     Ok(())
 }
@@ -1018,7 +1105,8 @@ mod tests {
     fn the_reply_command_is_for_main_only() {
         let (fill, _queue) = fill();
         for label in ["picker", "appfill", ""] {
-            let refused = fill.reply(label, TICKET, true, Some(json!({ "password": "secret-test" })), None).unwrap_err();
+            let refused =
+                fill.reply(label, TICKET, true, Some(json!({ "password": "secret-test" })), None).unwrap_err();
             assert_eq!(refused.code, "FORBIDDEN", "{label}");
             assert!(!refused.message.contains("secret-test"));
         }

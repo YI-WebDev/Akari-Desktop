@@ -69,8 +69,8 @@ export const appfillReply = (reqId, ok, data, error) => call('appfill_reply', { 
 
 /**
  * Receives events from Rust: `{ type: 'alarm', name }`, `{ type: 'lock' }`,
- * `{ type: 'appfill', reqId, request, ... }` and `{ type: 'lockNote', text }`.
- * Resolves the note for the lock screen that is about to be drawn, or null.
+ * `{ type: 'appfill', reqId, request, ... }`, `{ type: 'lockNote', text }` and `{ type: 'keepWarning', text }`.
+ * @returns {Promise<{lockNote: string | null, keepWarning: string | null}>} Both notes for the first lock screen.
  */
 export function subscribe(onEvent) {
   const channel = new Channel();

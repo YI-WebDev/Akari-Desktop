@@ -13,6 +13,25 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const dev = join(root, 'scripts', 'dev.mjs');
 
+test('the tray helper retries only a busy executable before launch and gives up on persistent errors', async () => {
+  const { startTrayHelper } = await import('../e2e/harness.mjs');
+  const busy = Object.assign(new Error('test process busy'), { code: 'EBUSY' });
+  const child = { exitCode: 1 };
+  let attempts = 0;
+  assert.equal(await startTrayHelper(() => {
+    if (++attempts === 1) throw busy;
+    return child;
+  }), child, 'a started process is never retried, even if it reports failure');
+  assert.equal(attempts, 2);
+  attempts = 0;
+  await assert.rejects(startTrayHelper(() => { attempts++; throw busy; }), (error) => error === busy);
+  assert.equal(attempts, 3);
+  attempts = 0;
+  const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+  await assert.rejects(startTrayHelper(() => { attempts++; throw denied; }), (error) => error === denied);
+  assert.equal(attempts, 1);
+});
+
 test('every node script in package.json exists, and the cargo ones name real packages', () => {
   for (const [name, cmd] of Object.entries(pkg.scripts)) {
     for (const m of cmd.matchAll(/node (scripts\/[\w-]+\.mjs)/g)) assert.ok(existsSync(join(root, m[1])), `${name}: ${m[1]}`);

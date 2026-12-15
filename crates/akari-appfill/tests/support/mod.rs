@@ -206,7 +206,12 @@ impl StagedForeground {
     pub fn new(foreground: WindowId) -> Self {
         StagedForeground {
             real: WinForeground,
-            state: Mutex::new(Staged { foreground: Some(foreground), restore: Ok(()), in_front_after_restore: None, restores: 0 }),
+            state: Mutex::new(Staged {
+                foreground: Some(foreground),
+                restore: Ok(()),
+                in_front_after_restore: None,
+                restores: 0,
+            }),
         }
     }
 
@@ -295,7 +300,10 @@ impl VaultRelay for FixedRelay {
         let mut s = self.state.lock().unwrap();
         s.calls.push(format!("secret {item_id}"));
         Ok(match kind {
-            SecretKind::Login => SecretPayload::Login { username: Secret::new(s.username.clone()), password: Secret::new(PASSWORD.into()) },
+            SecretKind::Login => SecretPayload::Login {
+                username: Secret::new(s.username.clone()),
+                password: Secret::new(PASSWORD.into()),
+            },
             SecretKind::Totp => SecretPayload::Totp { code: Secret::new(CODE.into()) },
         })
     }

@@ -25,14 +25,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{Error, BSTR, HRESULT};
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{CoCreateInstance, CoIncrementMTAUsage, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
-use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoIncrementMTAUsage, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::Ole::{
+    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData,
+};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationValuePattern, TreeScope_Descendants, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId,
-    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_ProcessIdPropertyId, UIA_ValuePatternId, UIA_E_ELEMENTNOTAVAILABLE,
+    CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationValuePattern, TreeScope_Descendants,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_IsValuePatternAvailablePropertyId, UIA_ProcessIdPropertyId, UIA_ValuePatternId, UIA_E_ELEMENTNOTAVAILABLE,
     UIA_E_ELEMENTNOTENABLED, UIA_E_TIMEOUT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, SendMessageTimeoutW, GA_ROOT, SMTO_ABORTIFHUNG, WM_NULL};
@@ -50,6 +54,9 @@ const FOCUS_RETRY_WAIT: Duration = Duration::from_millis(50);
 /// How long the target window gets to answer the "are you there" message
 /// that precedes every `SetValue`.
 const ALIVE_TIMEOUT_MS: u32 = 250;
+
+/// Only for closing an idle session. A hung provider must never block exit.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(1);
 
 enum Request {
     Focused { window: isize, focus_override: Option<FocusOverride> },
@@ -71,6 +78,7 @@ struct Job {
 
 struct Live {
     jobs: Sender<Job>,
+    stopped: Receiver<()>,
     /// Set when a request timed out: the worker must stop and, above all,
     /// must not start a `SetValue` any more.
     abandoned: Arc<AtomicBool>,
@@ -167,6 +175,22 @@ impl Default for UiaWorker {
     }
 }
 
+impl Drop for UiaWorker {
+    fn drop(&mut self) {
+        // At the last owner's exit, let the idle worker release its elements
+        // and leave COM before process teardown. Timed-out workers have
+        // already been detached in call(); never wait on the request path.
+        if let Some(worker) = self.live.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
+            drop(worker.jobs);
+            if worker.stopped.recv_timeout(SHUTDOWN_LIMIT).is_err() {
+                // As on a request timeout, leave a stalled worker to exit
+                // on its own and forbid any further work.
+                worker.abandoned.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
 impl Uia for UiaWorker {
     fn focused(&self, window: WindowId, budget: Duration) -> Result<ElementProbe, UiaError> {
         match self.call(Request::Focused { window: window.0, focus_override: self.focus_override() }, budget)? {
@@ -182,7 +206,14 @@ impl Uia for UiaWorker {
         }
     }
 
-    fn set_value(&self, window: WindowId, target: &RuntimeId, value: &Secret, read_back: bool, budget: Duration) -> Result<ReadBack, UiaError> {
+    fn set_value(
+        &self,
+        window: WindowId,
+        target: &RuntimeId,
+        value: &Secret,
+        read_back: bool,
+        budget: Duration,
+    ) -> Result<ReadBack, UiaError> {
         // The worker gets its own copy; it is wiped there when the job ends.
         let value = Secret::new(value.expose().to_string());
         match self.call(Request::SetValue { window: window.0, target: target.clone(), value, read_back }, budget)? {
@@ -194,13 +225,18 @@ impl Uia for UiaWorker {
 
 fn spawn_worker() -> Live {
     let (jobs, inbox) = mpsc::channel::<Job>();
+    let (done, stopped) = mpsc::channel();
     let abandoned = Arc::new(AtomicBool::new(false));
     let flag = abandoned.clone();
     std::thread::Builder::new()
         .name("akari-uia".into())
-        .spawn(move || worker_main(inbox, flag))
+        .spawn(move || {
+            worker_main(inbox, flag);
+            // No receiver remains if the caller abandoned this worker.
+            let _ = done.send(());
+        })
         .expect("could not start the UI Automation thread");
-    Live { jobs, abandoned }
+    Live { jobs, stopped, abandoned }
 }
 
 fn worker_main(inbox: Receiver<Job>, abandoned: Arc<AtomicBool>) {
@@ -336,9 +372,7 @@ struct Session {
 
 impl Session {
     unsafe fn new(abandoned: Arc<AtomicBool>) -> windows::core::Result<Self> {
-        unsafe {
-            Ok(Session { automation: shared_automation()?, abandoned, seen: HashMap::new() })
-        }
+        unsafe { Ok(Session { automation: shared_automation()?, abandoned, seen: HashMap::new() }) }
     }
 
     fn out_of_time(&self, deadline: Instant) -> bool {
@@ -353,7 +387,9 @@ impl Session {
                 Request::Focused { window, focus_override } => {
                     self.focused(HWND(window as *mut c_void), focus_override, deadline).map(Reply::Focused)
                 }
-                Request::Edits { window, focused } => self.edits(HWND(window as *mut c_void), &focused, deadline).map(Reply::Edits),
+                Request::Edits { window, focused } => {
+                    self.edits(HWND(window as *mut c_void), &focused, deadline).map(Reply::Edits)
+                }
                 Request::SetValue { window, target, value, read_back } => {
                     self.set_value(HWND(window as *mut c_void), &target, &value, read_back, deadline).map(Reply::Set)
                 }
@@ -380,16 +416,25 @@ impl Session {
         }
     }
 
-    unsafe fn focused(&mut self, window: HWND, focus_override: Option<FocusOverride>, deadline: Instant) -> Result<ElementProbe, UiaError> {
+    unsafe fn focused(
+        &mut self,
+        window: HWND,
+        focus_override: Option<FocusOverride>,
+        deadline: Instant,
+    ) -> Result<ElementProbe, UiaError> {
         unsafe {
             self.seen.clear();
             let automation = &self.automation;
             let element = match focus_override {
                 None => self.focused_element()?,
-                Some(FocusOverride::Control(control)) => automation.ElementFromHandle(HWND(control as *mut c_void)).map_err(uia_error)?,
+                Some(FocusOverride::Control(control)) => {
+                    automation.ElementFromHandle(HWND(control as *mut c_void)).map_err(uia_error)?
+                }
                 Some(FocusOverride::AutomationId(id)) => {
                     let root = automation.ElementFromHandle(window).map_err(uia_error)?;
-                    let has_id = automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(id.as_str())).map_err(uia_error)?;
+                    let has_id = automation
+                        .CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(id.as_str()))
+                        .map_err(uia_error)?;
                     root.FindFirst(TreeScope_Descendants, &has_id).map_err(|_| UiaError::NotAvailable)?
                 }
             };
@@ -429,7 +474,12 @@ impl Session {
     /// From an element up to the target window (§6.8 steps 1–3 and 7): the
     /// top-level window the element belongs to, and every Document on the
     /// way with its URL already reduced to a scheme.
-    unsafe fn walk_up(&self, element: &IUIAutomationElement, window: HWND, deadline: Instant) -> Result<(Option<WindowId>, AncestryProbe), UiaError> {
+    unsafe fn walk_up(
+        &self,
+        element: &IUIAutomationElement,
+        window: HWND,
+        deadline: Instant,
+    ) -> Result<(Option<WindowId>, AncestryProbe), UiaError> {
         unsafe {
             let walker = self.automation.RawViewWalker().map_err(uia_error)?;
             let own = element.CurrentNativeWindowHandle().unwrap_or_default();
@@ -453,7 +503,8 @@ impl Session {
                 if handle == window {
                     reached_window = true;
                 } else if parent.CurrentControlType().map_err(uia_error)? == UIA_DocumentControlTypeId {
-                    documents.push(DocumentProbe { runtime_id: runtime_id(&parent)?, scheme: document_scheme(&parent) });
+                    documents
+                        .push(DocumentProbe { runtime_id: runtime_id(&parent)?, scheme: document_scheme(&parent) });
                 }
                 current = parent;
             }
@@ -466,7 +517,9 @@ impl Session {
         unsafe {
             let automation = &self.automation;
             let root = automation.ElementFromHandle(window).map_err(uia_error)?;
-            let is_edit = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0)).map_err(uia_error)?;
+            let is_edit = automation
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0))
+                .map_err(uia_error)?;
             let in_control_view = automation.ControlViewCondition().map_err(uia_error)?;
             let condition = automation.CreateAndCondition(&is_edit, &in_control_view).map_err(uia_error)?;
             // One round trip for all the cheap properties.
@@ -525,7 +578,14 @@ impl Session {
         }
     }
 
-    unsafe fn set_value(&mut self, window: HWND, target: &RuntimeId, value: &Secret, read_back: bool, deadline: Instant) -> Result<ReadBack, UiaError> {
+    unsafe fn set_value(
+        &mut self,
+        window: HWND,
+        target: &RuntimeId,
+        value: &Secret,
+        read_back: bool,
+        deadline: Instant,
+    ) -> Result<ReadBack, UiaError> {
         unsafe {
             let element = self.seen.get(&target.0).ok_or(UiaError::UnknownElement)?.clone();
 
@@ -534,7 +594,15 @@ impl Session {
             // caller gave up. So first see that the window answers at all.
             // WM_NULL does nothing in the target; it is not input.
             let mut ignored = 0usize;
-            let answered = SendMessageTimeoutW(window, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, ALIVE_TIMEOUT_MS, Some(&mut ignored));
+            let answered = SendMessageTimeoutW(
+                window,
+                WM_NULL,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                ALIVE_TIMEOUT_MS,
+                Some(&mut ignored),
+            );
             if answered.0 == 0 {
                 return Err(UiaError::Timeout);
             }
@@ -543,7 +611,8 @@ impl Session {
             if !element.CurrentIsEnabled().map_err(uia_error)?.as_bool() {
                 return Err(UiaError::NotEnabled);
             }
-            let pattern: IUIAutomationValuePattern = element.GetCurrentPatternAs(UIA_ValuePatternId).map_err(|_| UiaError::NotEnabled)?;
+            let pattern: IUIAutomationValuePattern =
+                element.GetCurrentPatternAs(UIA_ValuePatternId).map_err(|_| UiaError::NotEnabled)?;
             if pattern.CurrentIsReadOnly().map_err(uia_error)?.as_bool() {
                 return Err(UiaError::NotEnabled);
             }
@@ -596,5 +665,46 @@ unsafe fn document_scheme(document: &IUIAutomationElement) -> DocScheme {
         let scheme = DocScheme::from_value(&text);
         zeroize::Zeroize::zeroize(&mut text);
         scheme
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_an_idle_worker_waits_for_its_session_to_close() {
+        let uia = UiaWorker::new();
+        // Only an initialized session can reject an unseen id. This check
+        // happens before any window lookup and does not read the focus.
+        let result = uia.set_value(
+            WindowId(0),
+            &RuntimeId(vec![]),
+            &Secret::new("dummy".into()),
+            false,
+            Duration::from_secs(10),
+        );
+        assert_eq!(result, Err(UiaError::UnknownElement));
+        let session = Arc::downgrade(&uia.live.lock().unwrap().as_ref().unwrap().abandoned);
+        drop(uia);
+        assert!(session.upgrade().is_none(), "the UI Automation thread still owns the session");
+    }
+
+    #[test]
+    fn a_stalled_provider_cannot_block_shutdown_indefinitely() {
+        let uia = UiaWorker::new();
+        let (jobs, inbox) = mpsc::channel();
+        let (_stalled, stopped) = mpsc::channel();
+        let abandoned = Arc::new(AtomicBool::new(false));
+        *uia.live.lock().unwrap() = Some(Live { jobs, stopped, abandoned: abandoned.clone() });
+        let (ended, completion) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            drop(uia);
+            ended.send(()).unwrap();
+        });
+        completion.recv_timeout(SHUTDOWN_LIMIT + Duration::from_secs(3)).expect("shutdown blocked");
+        assert!(abandoned.load(Ordering::SeqCst));
+        assert!(matches!(inbox.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        thread.join().unwrap();
     }
 }

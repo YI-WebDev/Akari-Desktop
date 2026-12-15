@@ -161,7 +161,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn target_window() -> WindowFacts {
-        WindowFacts { hwnd: WindowId(0x1000), visible: true, minimized: false, pid: 500, title: "Example - Sign in".into(), class: "ExampleWindow".into() }
+        WindowFacts {
+            hwnd: WindowId(0x1000),
+            visible: true,
+            minimized: false,
+            pid: 500,
+            title: "Example - Sign in".into(),
+            class: "ExampleWindow".into(),
+        }
     }
 
     pub(crate) fn edit_probe() -> ElementProbe {
@@ -291,7 +298,8 @@ pub(crate) mod tests {
         assert_eq!(refusal(element(&https, &w)), (Reason::WebContent, Detail::DocumentScheme));
         let unreadable = ElementProbe { ancestry: doc(""), ..edit_probe() };
         assert_eq!(refusal(element(&unreadable, &w)), (Reason::WebContent, Detail::DocumentUnreadable));
-        let deep = ElementProbe { ancestry: AncestryProbe { documents: vec![], reached_window: false }, ..edit_probe() };
+        let deep =
+            ElementProbe { ancestry: AncestryProbe { documents: vec![], reached_window: false }, ..edit_probe() };
         assert_eq!(refusal(element(&deep, &w)), (Reason::WebContent, Detail::AncestorsTooDeep));
 
         let file = ElementProbe { ancestry: doc("file:///C:/app/login.html"), ..edit_probe() };
@@ -328,7 +336,10 @@ pub(crate) mod tests {
     fn element_checks_run_in_the_order_10_to_13() {
         let w = target_window();
         let https = AncestryProbe {
-            documents: vec![DocumentProbe { runtime_id: RuntimeId(vec![1]), scheme: DocScheme::from_value("https://x/") }],
+            documents: vec![DocumentProbe {
+                runtime_id: RuntimeId(vec![1]),
+                scheme: DocScheme::from_value("https://x/"),
+            }],
             reached_window: true,
         };
         // Everything wrong at once: the process comes first.

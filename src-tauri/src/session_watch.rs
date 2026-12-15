@@ -94,8 +94,8 @@ mod win {
     use windows::Win32::System::Power::RegisterSuspendResumeNotification;
     use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, RegisterClassW, SetTimer, TranslateMessage,
-        DEVICE_NOTIFY_WINDOW_HANDLE, MSG, WINDOW_EX_STYLE, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, RegisterClassW, SetTimer,
+        TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, MSG, WINDOW_EX_STYLE, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
     };
 
     const RETRY_TIMER: usize = 1;
@@ -149,7 +149,12 @@ mod win {
         // which never ends before the process does.
         unsafe {
             let instance = GetModuleHandleW(None)?;
-            let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("AkariSessionWatch"), ..Default::default() };
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(wndproc),
+                hInstance: instance.into(),
+                lpszClassName: w!("AkariSessionWatch"),
+                ..Default::default()
+            };
             if RegisterClassW(&class) == 0 {
                 return Err(windows::core::Error::from_thread());
             }
@@ -249,8 +254,16 @@ mod tests {
     fn windows_lock_and_disconnects_lock_when_their_switch_is_on() {
         for event in [SystemEvent::SessionLock, SystemEvent::Disconnect] {
             assert_eq!(react(event, DEFAULTS), Reaction::Lock, "{event:?}");
-            assert_eq!(react(event, LockPolicy { on_session_lock: false, ..DEFAULTS }), Reaction::Nothing, "{event:?} switched off");
-            assert_eq!(react(event, LockPolicy { on_suspend: false, ..DEFAULTS }), Reaction::Lock, "{event:?}: the sleep switch is another one");
+            assert_eq!(
+                react(event, LockPolicy { on_session_lock: false, ..DEFAULTS }),
+                Reaction::Nothing,
+                "{event:?} switched off"
+            );
+            assert_eq!(
+                react(event, LockPolicy { on_suspend: false, ..DEFAULTS }),
+                Reaction::Lock,
+                "{event:?}: the sleep switch is another one"
+            );
         }
     }
 
@@ -268,7 +281,6 @@ mod tests {
             assert_eq!(react(event, never), Reaction::Nothing, "{event:?}");
         }
     }
-
 
     #[test]
     fn resume_rechecks_the_timers_and_sign_out_tidies_up_whatever_the_settings() {

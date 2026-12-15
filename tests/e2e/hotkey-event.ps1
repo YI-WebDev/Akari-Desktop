@@ -1,7 +1,7 @@
 # Global-shortcut helpers for the E2E tests. No key is ever pressed and no
 # keystroke is made up: nothing reaches the app the person at the PC is using.
 #
-#   hotkey-event.ps1 -Action post -ProcessId <pid> -Id <hotkey id>
+#   hotkey-event.ps1 -Action post -ProcessId <pid> -Id <hotkey id> -Key F23|F24
 #     Posts WM_HOTKEY to the hidden window of the app's shortcut plugin (class
 #     "global_hotkey_app"), to that one window of that one process only. This
 #     is the message Windows itself sends when the registered key is pressed,
@@ -16,6 +16,7 @@ param(
   [Parameter(Mandatory = $true)][ValidateSet('post', 'hold')][string]$Action,
   [int]$ProcessId = 0,
   [uint32]$Id = 0,
+  [ValidateSet('F23', 'F24')][string]$Key = 'F24',
   [int]$Seconds = 20
 )
 
@@ -51,9 +52,10 @@ if ($Action -eq 'post') {
   $h = [AkariHotkey]::Find($ProcessId)
   if ($h -eq [IntPtr]::Zero) { 'no-window'; exit 0 }
   # WM_HOTKEY = 0x0312. wParam: the id the key was registered with. lParam:
-  # modifiers in the low word, the virtual key in the high word (F24 = 0x87,
+  # modifiers in the low word, the virtual key in the high word (F23 = 0x86, F24 = 0x87,
   # Alt|Ctrl|Shift = 7); the plugin only reads the key to wait for its release.
-  [void][AkariHotkey]::PostMessage($h, 0x0312, [IntPtr][int64]$Id, [IntPtr](0x87 * 65536 + 7))
+  $vk = if ($Key -eq 'F23') { 0x86 } else { 0x87 }
+  if (-not [AkariHotkey]::PostMessage($h, 0x0312, [IntPtr][int64]$Id, [IntPtr]($vk * 65536 + 7))) { 'failed'; exit 1 }
   'ok'
   exit 0
 }

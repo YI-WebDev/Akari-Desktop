@@ -125,7 +125,8 @@ impl<T> TicketStore<T> {
     pub fn issue(&mut self, target: T, mode: Mode, hotkey_at: Duration, locked: bool) -> TicketId {
         let id = TicketId(self.entropy.ticket_id());
         let state = if locked { State::AwaitingUnlock } else { State::Selecting };
-        self.ticket = Some(Ticket { id, mode, state, target: Arc::new(target), hotkey_at, shown_at: None, focused_at: None });
+        self.ticket =
+            Some(Ticket { id, mode, state, target: Arc::new(target), hotkey_at, shown_at: None, focused_at: None });
         id
     }
 
@@ -135,8 +136,12 @@ impl<T> TicketStore<T> {
         let t = self.ticket.as_mut()?;
         let over = match t.state {
             State::AwaitingUnlock if now.saturating_sub(t.hotkey_at) >= UNLOCK_LIMIT => Some(Detail::UnlockLimit),
-            State::AwaitingUnlock | State::Selecting if now.saturating_sub(t.hotkey_at) >= TOTAL_LIMIT => Some(Detail::TotalLimit),
-            State::Selecting if t.shown_at.is_some_and(|s| now.saturating_sub(s) >= CHOOSE_LIMIT) => Some(Detail::ChooseLimit),
+            State::AwaitingUnlock | State::Selecting if now.saturating_sub(t.hotkey_at) >= TOTAL_LIMIT => {
+                Some(Detail::TotalLimit)
+            }
+            State::Selecting if t.shown_at.is_some_and(|s| now.saturating_sub(s) >= CHOOSE_LIMIT) => {
+                Some(Detail::ChooseLimit)
+            }
             _ => None,
         }?;
         t.state = State::Revoked(RevokeCause::Expired(over));
@@ -230,7 +235,13 @@ impl<T> TicketStore<T> {
 
     /// Checks shared by `choose` and `copy`. Never changes the state except
     /// for expiry.
-    fn check(&mut self, id_hex: &str, caller_label: &str, picker_is_foreground: bool, mode: Mode) -> Result<&mut Ticket<T>, Refusal> {
+    fn check(
+        &mut self,
+        id_hex: &str,
+        caller_label: &str,
+        picker_is_foreground: bool,
+        mode: Mode,
+    ) -> Result<&mut Ticket<T>, Refusal> {
         if caller_label != PICKER_LABEL {
             return Err(invalid(Detail::WrongWindow));
         }
@@ -417,7 +428,10 @@ mod tests {
     fn wrong_id_and_wrong_window_are_refused_without_spending() {
         let (clock, mut s) = store();
         let id = ready(&clock, &mut s);
-        assert_eq!(reason(s.choose(&"0".repeat(32), PICKER_LABEL, true)), (Reason::InvalidTicket, Detail::UnknownTicket));
+        assert_eq!(
+            reason(s.choose(&"0".repeat(32), PICKER_LABEL, true)),
+            (Reason::InvalidTicket, Detail::UnknownTicket)
+        );
         assert_eq!(reason(s.choose("", PICKER_LABEL, true)), (Reason::InvalidTicket, Detail::UnknownTicket));
         assert_eq!(reason(s.choose(&id[..31], PICKER_LABEL, true)), (Reason::InvalidTicket, Detail::UnknownTicket));
         for label in ["main", "appfill", "Picker", ""] {
