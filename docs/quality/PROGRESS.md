@@ -2,6 +2,13 @@
 
 全体の記録は Akari の `docs/quality/PROGRESS.md` と `FINAL-ASSESSMENT.md` にあります（両製品の最終評価を 1 つにまとめた）。
 
+## 2026-12-28 同じ添付が複数回参照された場合の取り込み
+
+- [Akari PR #42](https://github.com/YI-WebDev/Akari/pull/42) のマージ先 `64ecbcc` に固定。Proton Pass と 1Password で、同一アイテムの完全に一致する参照をまとめて 1 件の添付として保存する。別のアイテムとの競合は引き続き除外する。
+- WebView2 で、同じファイルを文書本体とファイル欄の両方で参照する 1PUX を検証。更新前は添付 0 件、更新後は添付 1 件で、読み戻したバイト列が元のファイルと一致した。
+- Windows でフロントエンドのビルド、JS 98 件、Rust 354 件（Win32 29 件を含む）、書式、clippy、リリースビルドが成功。既存の Rust の除外は 11 件。WebView2 は 13 件成功、前面操作が必要な 2 件は非表示モードのため未実施。
+- 事前検証では更新前後とも、バックアップ復元後に `storage_get_keys` の IPC 警告が出て失敗する回があった。添付取り込み前の事象で、復元処理と警告を検出するテストは変更していない。
+
 ## 2026-12-28 他のアプリの添付ファイルの取り込み
 
 - `vendor/akari` を `28ca281` から [Akari PR #41](https://github.com/YI-WebDev/Akari/pull/41) のマージ先 `26411de` に更新。Proton Pass、1Password、Bitwarden、Enpass、KeePass の添付をアイテムと一緒に取り込める。Desktop の権限、保存形式、shim は変更なし。

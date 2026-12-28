@@ -451,28 +451,35 @@ test('first run: start from an Akari backup through the setup screen', async () 
   assert.deepEqual(problems, [], 'no CSP violations, console errors or exceptions on the restore page either');
 });
 
+async function importSingleAttachment(source, filename, ...entries) {
+  const zip = join(work, filename);
+  await promisify(execFile)(join(process.env.SystemRoot, 'System32', 'tar.exe'),
+    ['--format=zip', '-cf', zip, '-C', work, ...entries], { windowsHide: true });
+
+  await page.click('#menuBtn');
+  await page.click('#openSettings');
+  await page.click('#importOpen');
+  await page.click(`.src[data-id="${source}"]`);
+  await page.setInputFiles('#impFile', zip);
+  await page.waitForSelector('#importPage .io-stats');
+  assert.match(await page.textContent('#importPage .io-stats'), /添付ファイル1/);
+  assert.doesNotMatch(await page.textContent('#importPage'), /添付ファイル .*件は読み込まれません/);
+  await page.click('#importPage .io-foot .btn-primary');
+  await page.waitForSelector('#importPage .io-result');
+  const result = await page.textContent('#importPage .io-result');
+  assert.match(result, /添付ファイル 1 件を追加/);
+  assert.doesNotMatch(result, /読み込みませんでした|追加済み/);
+  await page.click('#importPage .io-foot .btn-primary');
+}
+
 test('importing a Proton Pass ZIP in WebView2 stores the attachment in the restored vault', async () => {
   const folder = join(work, 'Proton Pass');
-  const zip = join(work, 'sample.zip');
   const payload = Buffer.from([0, 127, 128, 255]);
   const note = { state: 1, files: ['demo.bin'], data: { type: 'note', metadata: { name: 'Sample note', note: 'Demo' } } };
   mkdirSync(join(folder, 'files'), { recursive: true });
   writeFileSync(join(folder, 'data.json'), JSON.stringify({ vaults: { example: { items: [note] } } }));
   writeFileSync(join(folder, 'files', 'demo.bin'), payload);
-  await promisify(execFile)(join(process.env.SystemRoot, 'System32', 'tar.exe'),
-    ['-a', '-cf', zip, '-C', work, 'Proton Pass'], { windowsHide: true });
-
-  await page.click('#menuBtn');
-  await page.click('#openSettings');
-  await page.click('#importOpen');
-  await page.click('.src[data-id="protonpass"]');
-  await page.setInputFiles('#impFile', zip);
-  await page.waitForSelector('#importPage .io-stats');
-  assert.match(await page.textContent('#importPage .io-stats'), /添付ファイル1/);
-  await page.click('#importPage .io-foot .btn-primary');
-  await page.waitForSelector('#importPage .io-result');
-  assert.match(await page.textContent('#importPage .io-result'), /添付ファイル 1 件を追加/);
-  await page.click('#importPage .io-foot .btn-primary');
+  await importSingleAttachment('protonpass', 'sample.zip', 'Proton Pass');
   await page.click('#list .row:has-text("Sample note")');
   assert.equal(await page.textContent('#detail .at-pk .pk-user'), 'demo.bin');
   const item = (await send({ type: 'vault/getAll' })).data.items.find((i) => i.title === 'Sample note');
@@ -480,6 +487,22 @@ test('importing a Proton Pass ZIP in WebView2 stores the attachment in the resto
   const box = JSON.parse(readFileSync(join(restoreDir, 'att', file.id + '.json'), 'utf8')).value;
   assert.deepEqual(Object.keys(box).sort(), ['ct', 'iv', 'v']);
   const read = await send({ type: 'vault/getAttachment', itemId: item.id, attachmentId: file.id });
+  assert.equal(read.data.data, payload.toString('base64'));
+  assert.deepEqual(problems, []);
+});
+
+test('a 1PUX document also referenced by a field is stored once without an attachment warning', async () => {
+  const file = { documentId: 'one', fileName: 'doc.bin', decryptedSize: 4 };
+  const payload = Buffer.from([1, 127, 128, 255]);
+  const details = { documentAttributes: file, sections: [{ fields: [{ value: { file } }] }] };
+  const items = [{ categoryUuid: '006', overview: { title: 'Sample document' }, details }];
+  mkdirSync(join(work, 'files'), { recursive: true });
+  writeFileSync(join(work, 'export.data'), JSON.stringify({ accounts: [{ vaults: [{ items }] }] }));
+  writeFileSync(join(work, 'files', 'one__doc.bin'), payload);
+  await importSingleAttachment('1password', 'documents.1pux', 'export.data', 'files');
+  const item = (await send({ type: 'vault/getAll' })).data.items.find((i) => i.title === 'Sample document');
+  assert.equal(item.attachments.length, 1);
+  const read = await send({ type: 'vault/getAttachment', itemId: item.id, attachmentId: item.attachments[0].id });
   assert.equal(read.data.data, payload.toString('base64'));
   assert.deepEqual(problems, []);
 });
