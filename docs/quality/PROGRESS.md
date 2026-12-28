@@ -7,6 +7,7 @@
 - `vendor/akari` を `d4f5abb` から [Akari PR #40](https://github.com/YI-WebDev/Akari/pull/40) のマージ先 `28ca281` に更新。診断はメニュー先頭のダッシュボードから開く。Desktop の権限、保存形式、shim は変更なし。
 - WebView2 にメニューから診断を開いて戻る回帰テストを追加。Windows でフロントエンドのビルド、JS の 97 件、Rust の 354 件（うち Win32 の 29 件）が成功。Rust の既存の除外は 11 件。書式と clippy も通過。
 - リリースビルドが成功。WebView2 は 11 件成功。前面操作を要する F5 と保存ダイアログの 2 件は非表示モードのため未実施。
+- 初回の CI で RUSTSEC-2026-0724 を検出。Windows のビルド対象外の `zbus` と `zbus_macros` だけを [修正版 5.19.1](https://github.com/z-galaxy/zbus/blob/zbus-5.19.1/zbus/CHANGELOG.md) に更新。監査の除外は追加せず、[RustSec の修正版リスト](https://github.com/RustSec/advisory-db/pull/3841)への反映と監査の通過をマージ条件とする。
 
 ## 2026-12（ブランチ `claude/brave-galileo-gapzsj`）
 
