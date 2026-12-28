@@ -144,7 +144,7 @@ node scripts/update-akari.mjs origin/main
 submodule を進めて、変わったファイルと見直す場所を出します。コミットはしません。ビルドとテストを通してから、`vendor/akari` をコミットしてください。
 
 - `vendor/akari` は Akari の main にマージされたコミットに固定します。[Akari PR #40](https://github.com/YI-WebDev/Akari/pull/40) から、メニューの「セキュリティダッシュボード」でパスワード診断を開けます。
-- 他のアプリからの添付ファイルは Akari のインポート画面で取り込みます。対応形式と容量の上限は [Akari の手順](https://github.com/YI-WebDev/Akari/blob/26411dec674565e0fd5318dbb3dfe95af4e6d920/README.md#他のアプリから添付ファイルごと取り込む)を参照してください。Desktop では通常の添付と同じく、暗号化したファイルを `att/` に保存します。
+- 他のアプリからの添付ファイルは Akari のインポート画面で取り込みます。対応形式、重複参照の扱い、容量の上限は [Akari の手順](https://github.com/YI-WebDev/Akari/blob/64ecbcc02aad4e4ead82e0d64f682d275e07723e/README.md#他のアプリから添付ファイルごと取り込む)を参照してください。Desktop では通常の添付と同じく、暗号化したファイルを `att/` に保存します。
 - 固定先を更新したら、`git add vendor/akari` で新しい参照先を記録してから `npm run build:frontend` を実行します。ビルドはインデックスとサブモジュールの先端が一致するか確認します。
 - #36 の候補ウィンドウ用の部品のうち、`Shift+Enter` はクイック検索でだけ使っています。紐付けのチェックボックスは、まだ使っていません。
 
