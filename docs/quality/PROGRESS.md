@@ -2,6 +2,13 @@
 
 全体の記録は Akari の `docs/quality/PROGRESS.md` と `FINAL-ASSESSMENT.md` にあります（両製品の最終評価を 1 つにまとめた）。
 
+## 2026-12-28 他のアプリの添付ファイルの取り込み
+
+- `vendor/akari` を `28ca281` から [Akari PR #41](https://github.com/YI-WebDev/Akari/pull/41) のマージ先 `26411de` に更新。Proton Pass、1Password、Bitwarden、Enpass、KeePass の添付をアイテムと一緒に取り込める。Desktop の権限、保存形式、shim は変更なし。
+- ダミーの Proton Pass ZIP を WebView2 から復元後の保管庫に取り込み、添付の件数、項目との対応、保存された暗号化データの形式と読み戻した内容を確認。同じデータの再取り込みで添付が増えないことを JS テストで確認。
+- Windows でフロントエンドのビルドと JS 98 件、Rust 354 件（Win32 29 件を含む）が成功。既存の Rust の除外は 11 件。書式、clippy、リリースビルドも成功。WebView2 は 12 件成功。前面操作を要する F5 と保存ダイアログの 2 件は非表示モードのため未実施。
+- [Desktop PR #8](https://github.com/YI-WebDev/Akari-Desktop/pull/8) で更新した `zbus` 5.19.1 は [RustSec の修正版リストに登録済み](https://github.com/RustSec/advisory-db/pull/3841)。監査の除外は追加せず、PR と push の Windows CI の全ジョブが成功。既存の監査警告は 7 件。
+
 ## 2026-12-28 セキュリティダッシュボードの取り込み
 
 - `vendor/akari` を `d4f5abb` から [Akari PR #40](https://github.com/YI-WebDev/Akari/pull/40) のマージ先 `28ca281` に更新。診断はメニュー先頭のダッシュボードから開く。Desktop の権限、保存形式、shim は変更なし。

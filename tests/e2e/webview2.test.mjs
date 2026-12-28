@@ -23,7 +23,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
@@ -379,7 +379,7 @@ test('no CSP violations, console errors, exceptions or IPC fallbacks', () => {
   assert.deepEqual(problems, []);
 });
 
-// Last: replaces the running app with a fresh one on an empty data folder.
+// The rest of the tests run on a fresh data folder.
 test('first run: start from an Akari backup through the setup screen', async () => {
   assert.equal((await send({ type: 'vault/unlock', masterPassword: MASTER })).ok, true);
   const { json } = (await send({ type: 'vault/export' })).data;
@@ -449,4 +449,37 @@ test('first run: start from an Akari backup through the setup screen', async () 
   await page.waitForSelector('#app[data-phase="main"]', { timeout: 30000 });
   assert.equal(await page.evaluate(() => history.length), length + 1, 'only the visit itself; replace() added nothing');
   assert.deepEqual(problems, [], 'no CSP violations, console errors or exceptions on the restore page either');
+});
+
+test('importing a Proton Pass ZIP in WebView2 stores the attachment in the restored vault', async () => {
+  const folder = join(work, 'Proton Pass');
+  const zip = join(work, 'sample.zip');
+  const payload = Buffer.from([0, 127, 128, 255]);
+  const note = { state: 1, files: ['demo.bin'], data: { type: 'note', metadata: { name: 'Sample note', note: 'Demo' } } };
+  mkdirSync(join(folder, 'files'), { recursive: true });
+  writeFileSync(join(folder, 'data.json'), JSON.stringify({ vaults: { example: { items: [note] } } }));
+  writeFileSync(join(folder, 'files', 'demo.bin'), payload);
+  await promisify(execFile)(join(process.env.SystemRoot, 'System32', 'tar.exe'),
+    ['-a', '-cf', zip, '-C', work, 'Proton Pass'], { windowsHide: true });
+
+  await page.click('#menuBtn');
+  await page.click('#openSettings');
+  await page.click('#importOpen');
+  await page.click('.src[data-id="protonpass"]');
+  await page.setInputFiles('#impFile', zip);
+  await page.waitForSelector('#importPage .io-stats');
+  assert.match(await page.textContent('#importPage .io-stats'), /添付ファイル1/);
+  await page.click('#importPage .io-foot .btn-primary');
+  await page.waitForSelector('#importPage .io-result');
+  assert.match(await page.textContent('#importPage .io-result'), /添付ファイル 1 件を追加/);
+  await page.click('#importPage .io-foot .btn-primary');
+  await page.click('#list .row:has-text("Sample note")');
+  assert.equal(await page.textContent('#detail .at-pk .pk-user'), 'demo.bin');
+  const item = (await send({ type: 'vault/getAll' })).data.items.find((i) => i.title === 'Sample note');
+  const [file] = item.attachments;
+  const box = JSON.parse(readFileSync(join(restoreDir, 'att', file.id + '.json'), 'utf8')).value;
+  assert.deepEqual(Object.keys(box).sort(), ['ct', 'iv', 'v']);
+  const read = await send({ type: 'vault/getAttachment', itemId: item.id, attachmentId: file.id });
+  assert.equal(read.data.data, payload.toString('base64'));
+  assert.deepEqual(problems, []);
 });
