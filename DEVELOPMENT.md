@@ -143,8 +143,8 @@ node scripts/update-akari.mjs origin/main
 
 submodule を進めて、変わったファイルと見直す場所を出します。コミットはしません。ビルドとテストを通してから、`vendor/akari` をコミットしてください。
 
-- Akari 側の変更は Akari の main に入っています（YI-WebDev/Akari の PR #30〜#34、フェーズ 4 の #35・#36、マスターパスワードを任意にする #37）。
-- `vendor/akari` は、作業ブランチ `claude/brave-galileo-gapzsj` では Akari の同名ブランチのコミット（公開 API の契約を含む）に固定しています。Akari の main に入った後で、main のコミットに固定し直してください（docs/quality/ROADMAP.md）。
+- `vendor/akari` は Akari の main にマージされたコミットに固定します。[Akari PR #40](https://github.com/YI-WebDev/Akari/pull/40) から、メニューの「セキュリティダッシュボード」でパスワード診断を開けます。
+- 固定先を更新したら、`git add vendor/akari` で新しい参照先を記録してから `npm run build:frontend` を実行します。ビルドはインデックスとサブモジュールの先端が一致するか確認します。
 - #36 の候補ウィンドウ用の部品のうち、`Shift+Enter` はクイック検索でだけ使っています。紐付けのチェックボックスは、まだ使っていません。
 
 ## Tauri のプラグイン

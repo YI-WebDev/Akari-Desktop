@@ -155,6 +155,20 @@ test('create, add, edit, lock, unlock and delete through the UI', async () => {
   assert.equal(kept.ok, true, JSON.stringify(kept));
 });
 
+test('the desktop menu opens diagnostics through the dashboard and restores focus', async () => {
+  await page.click('#menuBtn');
+  await page.getByRole('menuitem', { name: /セキュリティダッシュボード/ }).click();
+  await page.waitForSelector('#hsDashboard .sd-score');
+  await page.click('#hsRefresh');
+  await page.waitForSelector('#hsSub:has-text("ログイン 1 件")');
+  await page.getByRole('button', { name: 'パスワード診断を開く' }).click();
+  await page.waitForSelector('#hsList:focus');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#hsDashboard button:focus');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#menuBtn:focus');
+});
+
 test('the vault is stored on disk as envelopes under the data folder', () => {
   const vault = JSON.parse(readFileSync(join(dataDir, 'vault.json'), 'utf8'));
   assert.deepEqual(Object.keys(vault).sort(), ['rev', 'value']);
