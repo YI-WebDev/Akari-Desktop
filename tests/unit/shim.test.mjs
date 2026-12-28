@@ -520,6 +520,27 @@ test('attachments are stored as { v, iv, ct } boxes and read back', async () => 
   assert.equal(got.data.data, bytes.toString('base64'));
 });
 
+test('vault imports keep each file encrypted and a retry does not create a second copy', async () => {
+  const data = Buffer.from([0, 128, 1, 255]).toString('base64');
+  const file = { name: 'sample.bin', mime: 'application/octet-stream', data };
+  const items = [{ type: 'note', title: 'Imported note', note: 'Dummy', importFiles: [file] }];
+  const submit = () => send(MSG.VAULT_IMPORT_ITEMS, { vault: 'personal', items });
+  const first = await submit();
+  assert.equal(first.ok, true);
+  assert.equal(first.data.attachments, 1);
+  const again = await submit();
+  assert.equal(again.data.attachments, 0);
+  assert.equal(again.data.duplicateAttachments, 1);
+  const item = (await send(MSG.VAULT_GET_ALL)).data.items.find((i) => i.title === items[0].title);
+  assert.equal(item.attachments.length, 1);
+  const [attachment] = item.attachments;
+  assert.equal('key' in attachment, false);
+  const box = backend.store.get('akari.att.' + attachment.id).value;
+  assert.deepEqual(Object.keys(box).sort(), ['ct', 'iv', 'v']);
+  const read = await send(MSG.VAULT_GET_ATTACHMENT, { itemId: item.id, attachmentId: attachment.id });
+  assert.equal(read.data.data, data);
+});
+
 test('the desktop platform object: copy and saveFile go to Rust', async () => {
   const p = globalThis.__akariPlatform;
   assert.equal(p.kind, 'desktop');
