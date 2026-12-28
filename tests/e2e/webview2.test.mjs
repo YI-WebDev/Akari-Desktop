@@ -169,6 +169,23 @@ test('the desktop menu opens diagnostics through the dashboard and restores focu
   await page.waitForSelector('#menuBtn:focus');
 });
 
+test('holding Enter on Add 2FA in WebView2 never submits the newly opened editor', async () => {
+  const revision = () => JSON.parse(readFileSync(join(dataDir, 'vault.json'), 'utf8')).rev;
+  const before = revision();
+  await page.click('#menuBtn');
+  await page.click('#openDashboard');
+  await page.click('#sd-no2fa');
+  await page.focus('#hsPane .add-2fa');
+  await page.keyboard.down('Enter');
+  await page.waitForSelector('#edTitle:focus');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  assert.ok(await page.isVisible('#edTitle:focus'));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#editor[hidden]', { state: 'attached' });
+  assert.equal(revision(), before);
+});
+
 test('the vault is stored on disk as envelopes under the data folder', () => {
   const vault = JSON.parse(readFileSync(join(dataDir, 'vault.json'), 'utf8'));
   assert.deepEqual(Object.keys(vault).sort(), ['rev', 'value']);
@@ -451,11 +468,15 @@ test('first run: start from an Akari backup through the setup screen', async () 
   assert.deepEqual(problems, [], 'no CSP violations, console errors or exceptions on the restore page either');
 });
 
-async function importSingleAttachment(source, filename, ...entries) {
+async function createZip(filename, ...entries) {
   const zip = join(work, filename);
   await promisify(execFile)(join(process.env.SystemRoot, 'System32', 'tar.exe'),
     ['--format=zip', '-cf', zip, '-C', work, ...entries], { windowsHide: true });
+  return zip;
+}
 
+async function importSingleAttachment(source, filename, ...entries) {
+  const zip = await createZip(filename, ...entries);
   await page.click('#menuBtn');
   await page.click('#openSettings');
   await page.click('#importOpen');
@@ -504,5 +525,37 @@ test('a 1PUX document also referenced by a field is stored once without an attac
   assert.equal(item.attachments.length, 1);
   const read = await send({ type: 'vault/getAttachment', itemId: item.id, attachmentId: item.attachments[0].id });
   assert.equal(read.data.data, payload.toString('base64'));
+  assert.deepEqual(problems, []);
+});
+
+test('WebView2 can pick a ZIP directly and inspect excluded attachments without saving', async () => {
+  const items = [{ files: ['missing.pdf'], data: { type: 'note', metadata: { name: 'Demo note', note: 'Dummy' } } }];
+  writeFileSync(join(work, 'data.json'), JSON.stringify({ vaults: { example: { items } } }));
+  const zip = await createZip('incomplete.zip', 'data.json');
+  const before = (await send({ type: 'vault/getAll' })).data.items.length;
+  await page.click('#menuBtn');
+  await page.click('#openSettings');
+  await page.click('#importOpen');
+  await page.waitForSelector('#importPage .src');
+  const choose = page.getByRole('button', { name: 'ZIPを選ぶ', exact: true });
+  assert.equal(await choose.count(), 1);
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), choose.click()]);
+  assert.equal(await chooser.element().getAttribute('accept'), '.zip');
+  assert.equal(chooser.isMultiple(), false);
+  await chooser.setFiles(zip);
+  await page.waitForSelector('#importPage .io-stats');
+  assert.match(await page.textContent('#importPage .io-warns'), /添付ファイル 1 件/);
+  assert.doesNotMatch(await page.textContent('#importPage'), /missing\.pdf|元の ZIP/);
+  await page.click('#importPage .io-skipped summary');
+  await page.waitForSelector('#importPage .io-skipped li');
+  assert.match(await page.textContent('#importPage .io-skipped'), /missing\.pdf.*Demo note.*見つかりません/);
+  await page.click('#importPage .io-foot .btn-text');
+  await page.waitForSelector('#impFile');
+  assert.doesNotMatch(await page.textContent('#importPage'), /missing\.pdf/);
+  await page.setInputFiles('#impFile', join(work, 'data.json'));
+  await page.waitForSelector('#importPage .io-stats');
+  assert.match(await page.textContent('#importPage .io-note'), /元の ZIP を展開せずに選んでください/);
+  await page.click('#setSheet [data-close]');
+  assert.equal((await send({ type: 'vault/getAll' })).data.items.length, before);
   assert.deepEqual(problems, []);
 });
